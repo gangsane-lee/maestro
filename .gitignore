@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+.venv/
+htmlcov/
+.mypy_cache/
+data/missions.db
+data/*.csv
+data/backtest_results/
+data/reports/
+workspace/

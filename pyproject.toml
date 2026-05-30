@@ -1,0 +1,55 @@
+[project]
+name = "agent-tower"
+version = "0.1.0"
+description = "AI Agent Control Tower — personal developer & quant system"
+requires-python = ">=3.12"
+dynamic = ["dependencies"]
+
+[project.scripts]
+agent-tower = "agent_tower.main:run"
+
+[build-system]
+requires = ["poetry-core>=2.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry]
+packages = [{include = "agent_tower", from = "src"}]
+
+[tool.poetry.dependencies]
+python            = "^3.12"
+anthropic         = "^0.40.0"
+pydantic          = "^2.11"
+pydantic-settings = "^2.9"
+aiosqlite         = "^0.21"
+structlog         = "^25.4"
+python-dotenv     = "^1.0"
+pykrx             = "^1.0"
+yfinance          = "^0.2"
+pyupbit           = "^0.2"
+vectorbt          = {version = "^0.26", optional = true}
+matplotlib        = "^3.9"
+pandas            = "^2.2"
+numpy             = "^2.0"
+requests          = "^2.32"
+
+[tool.poetry.extras]
+quant = ["vectorbt"]
+
+[tool.poetry.group.dev.dependencies]
+pytest            = "^8.0"
+pytest-asyncio    = "^1.0"
+black             = "^25.0"
+mypy              = "^1.16"
+
+[tool.black]
+line-length = 88
+target-version = ["py312"]
+
+[tool.pytest.ini_options]
+testpaths    = ["tests"]
+asyncio_mode = "auto"
+
+[tool.mypy]
+python_version       = "3.12"
+disallow_untyped_defs = true
+warn_return_any      = true

@@ -1,4 +1,8 @@
 .env
+.env.local
+frontend/.env.local
+frontend/node_modules/
+frontend/dist/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -11,3 +15,7 @@ data/*.csv
 data/backtest_results/
 data/reports/
 workspace/
+electron/node_modules/
+dist-electron/
+backend-dist/
+logs/

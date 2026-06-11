@@ -1,0 +1,22 @@
+{
+  "_comment": "에이전트 자동 컨텍스트 라우팅 — key 에이전트 완료 시 value 에이전트들의 prompt에 결과 요약이 prepend됨. 새 에이전트 추가 시 이 파일만 수정하면 commander 코드 변경 불필요.",
+
+  "backend":      ["frontend", "tester", "code_reviewer"],
+  "frontend":     ["tester", "code_reviewer"],
+  "database":     ["backend", "tester"],
+  "dev_orch":     ["backend", "frontend", "database", "tester", "code_reviewer"],
+
+  "market_data":  ["strategy", "backtester", "portfolio_manager"],
+  "strategy":     ["backtester", "risk_manager"],
+  "backtester":   ["risk_manager", "reporter"],
+  "risk_manager": ["reporter"],
+  "invest_orch":  ["market_data", "strategy", "backtester", "risk_manager", "reporter"],
+
+  "general_orch": ["general", "researcher", "writer"],
+  "researcher":   ["writer", "general"],
+
+  "wealth_orch":        ["budget_planner", "portfolio_manager", "tax_advisor", "reporter"],
+  "budget_planner":     ["portfolio_manager", "reporter"],
+  "portfolio_manager":  ["tax_advisor", "reporter"],
+  "tax_advisor":        ["reporter"]
+}

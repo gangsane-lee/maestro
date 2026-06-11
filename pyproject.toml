@@ -1,19 +1,21 @@
 [project]
-name = "agent-tower"
+name = "maestro"
 version = "0.1.0"
-description = "AI Agent Control Tower — personal developer & quant system"
+description = "MAESTRO — Multi-Agent Execution, Synthesis & Task Routing Orchestrator"
 requires-python = ">=3.12"
 dynamic = ["dependencies"]
 
 [project.scripts]
-agent-tower = "agent_tower.main:run"
+maestro          = "maestro.main:run"
+maestro-web      = "maestro.web.main:run"
+maestro-telegram = "maestro.telegram.bot:run"
 
 [build-system]
 requires = ["poetry-core>=2.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
-packages = [{include = "agent_tower", from = "src"}]
+packages = [{include = "maestro", from = "src"}]
 
 [tool.poetry.dependencies]
 python            = "^3.12"
@@ -31,6 +33,12 @@ matplotlib        = "^3.9"
 pandas            = "^2.2"
 numpy             = "^2.0"
 requests          = "^2.32"
+claude-agent-sdk  = "^0.2.87"
+fastapi           = "^0.115"
+uvicorn           = {extras = ["standard"], version = "^0.48.0"}
+websockets        = "^13.0"
+python-telegram-bot = "^21.0"
+aiohttp           = "^3.9"
 
 [tool.poetry.extras]
 quant = ["vectorbt"]
@@ -40,6 +48,7 @@ pytest            = "^8.0"
 pytest-asyncio    = "^1.0"
 black             = "^25.0"
 mypy              = "^1.16"
+ruff              = "^0.9"
 
 [tool.black]
 line-length = 88

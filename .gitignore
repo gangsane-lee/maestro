@@ -19,3 +19,4 @@ electron/node_modules/
 dist-electron/
 backend-dist/
 logs/
+data/telegram_context.json

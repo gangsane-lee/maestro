@@ -10,6 +10,7 @@ from pathlib import Path
 
 import structlog
 
+from ..core import activity
 from ..core.claude import ClaudeClient, RunOptions
 from ..core.context import build_agent_prompt
 from ..core.models import AgentResult, MissionContext, Task
@@ -36,6 +37,24 @@ class AgentExecutor:
         self._client = client
 
     async def run(
+        self,
+        config: AgentConfig,
+        task: Task,
+        context: MissionContext,
+        working_dir: Path,
+        run_options: RunOptions | None = None,
+        on_progress: Callable[[dict], Awaitable[None]] | None = None,
+    ) -> AgentResult:
+        # 글로벌 활성 레지스트리 — 입력 경로(웹/텔레그램/예약) 무관 UI 동기화용
+        activity.agent_started(config.name)
+        try:
+            return await self._run_impl(
+                config, task, context, working_dir, run_options, on_progress
+            )
+        finally:
+            activity.agent_finished(config.name)
+
+    async def _run_impl(
         self,
         config: AgentConfig,
         task: Task,

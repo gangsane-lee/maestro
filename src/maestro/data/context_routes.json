@@ -1,22 +1,28 @@
 {
-  "_comment": "에이전트 자동 컨텍스트 라우팅 — key 에이전트 완료 시 value 에이전트들의 prompt에 결과 요약이 prepend됨. 새 에이전트 추가 시 이 파일만 수정하면 commander 코드 변경 불필요.",
+  "_comment": "에이전트 자동 컨텍스트 라우팅 — key 에이전트 완료 시 value 에이전트들의 prompt에 결과 요약이 prepend됨. v3: domain_expert/decision_planner/data_analyst/equity_analyst/technical_analyst 추가, 죽은 라우트(data_analyst→reporter) 제거. 라우트는 '같은 미션에서 공존 가능한 쌍'에만 건다. 공존 경로 2가지: (a) 같은 도메인 orch 명단 내, (b) mission_router standard 2-task 직접 배정. 이 경로로도 공존 불가한 쌍은 등록 금지.",
 
-  "backend":      ["frontend", "tester", "code_reviewer"],
-  "frontend":     ["tester", "code_reviewer"],
-  "database":     ["backend", "tester"],
-  "dev_orch":     ["backend", "frontend", "database", "tester", "code_reviewer"],
+  "general_orch":     ["general", "researcher", "writer", "data_analyst", "domain_expert", "decision_planner"],
+  "researcher":       ["writer", "general", "data_analyst", "domain_expert", "decision_planner", "equity_analyst"],
+  "data_analyst":     ["writer", "decision_planner"],
+  "domain_expert":    ["writer", "decision_planner"],
+  "decision_planner": ["writer"],
 
-  "market_data":  ["strategy", "backtester", "portfolio_manager"],
-  "strategy":     ["backtester", "risk_manager"],
-  "backtester":   ["risk_manager", "reporter"],
-  "risk_manager": ["reporter"],
-  "invest_orch":  ["market_data", "strategy", "backtester", "risk_manager", "reporter"],
+  "dev_orch":  ["backend", "frontend", "database", "devops", "tester", "code_reviewer", "docs_writer"],
+  "database":  ["backend", "tester"],
+  "backend":   ["frontend", "tester", "code_reviewer", "docs_writer"],
+  "frontend":  ["tester", "code_reviewer"],
+  "tester":    ["code_reviewer"],
 
-  "general_orch": ["general", "researcher", "writer"],
-  "researcher":   ["writer", "general"],
+  "invest_orch":       ["market_data", "strategy", "backtester", "risk_manager", "equity_analyst", "technical_analyst", "reporter"],
+  "market_data":       ["strategy", "backtester", "technical_analyst", "equity_analyst", "portfolio_manager"],
+  "strategy":          ["backtester", "risk_manager"],
+  "backtester":        ["risk_manager", "reporter"],
+  "risk_manager":      ["reporter"],
+  "equity_analyst":    ["technical_analyst", "strategy", "reporter", "writer"],
+  "technical_analyst": ["reporter", "writer"],
 
-  "wealth_orch":        ["budget_planner", "portfolio_manager", "tax_advisor", "reporter"],
-  "budget_planner":     ["portfolio_manager", "reporter"],
-  "portfolio_manager":  ["tax_advisor", "reporter"],
-  "tax_advisor":        ["reporter"]
+  "wealth_orch":       ["budget_planner", "portfolio_manager", "tax_advisor", "reporter"],
+  "budget_planner":    ["portfolio_manager", "reporter"],
+  "portfolio_manager": ["tax_advisor", "reporter"],
+  "tax_advisor":       ["reporter"]
 }

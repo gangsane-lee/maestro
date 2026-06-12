@@ -1,8 +1,9 @@
 import DataGrid, { Column, FilterRow, Pager, Paging, SearchPanel } from 'devextreme-react/data-grid'
 import Popup from 'devextreme-react/popup'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, MissionDetail, MissionSummary } from '../api/client'
+import SourceBadge from '../components/SourceBadge'
 import TraceTimeline from '../components/TraceTimeline'
 
 function formatDate(ts: number) {
@@ -15,42 +16,40 @@ function formatDuration(started: number, ended: number | null) {
   return s > 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`
 }
 
-// 미션 입력 경로 표시 (v4: missions.source)
-const SOURCE_LABEL: Record<string, { icon: string; text: string; color: string }> = {
-  web:      { icon: '🖥', text: 'MAESTRO',  color: '#60a5fa' },
-  telegram: { icon: '✈️', text: '텔레그램', color: '#38bdf8' },
-  schedule: { icon: '⏰', text: '예약',     color: '#fbbf24' },
-  cli:      { icon: '⌨', text: 'CLI',      color: '#94a3b8' },
-}
-
-function SourceBadge({ source }: { source?: string }) {
-  const s = SOURCE_LABEL[source ?? 'web'] ?? SOURCE_LABEL.web
-  return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: s.color }}>
-      <span>{s.icon}</span>{s.text}
-    </span>
-  )
-}
+// SourceBadge는 components/SourceBadge.tsx 공용 컴포넌트 사용
 
 export default function History() {
   const [missions, setMissions] = useState<MissionSummary[]>([])
   const [selected, setSelected] = useState<MissionDetail | null>(null)
   const [popupVisible, setPopupVisible] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [lastSync, setLastSync] = useState<Date | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // 긴 에이전트 결과 펼침 상태 (팝업 내, task_id 기준)
+  const [expandedResults, setExpandedResults] = useState<Set<string>>(new Set())
   const navigate = useNavigate()
 
-  useEffect(() => {
+  const refresh = useCallback((manual = false) => {
+    if (manual) setRefreshing(true)
     api.listMissions(100)
-      .then(setMissions)
+      .then((m) => { setMissions(m); setLastSync(new Date()); setError(null) })
       .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false))
+      .finally(() => { setLoading(false); setRefreshing(false) })
   }, [])
+
+  // 최초 로드 + 1분 자동 갱신 — 텔레그램·예약 미션도 가만히 둬도 나타난다
+  useEffect(() => {
+    refresh()
+    const id = setInterval(refresh, 60_000)
+    return () => clearInterval(id)
+  }, [refresh])
 
   const handleRowClick = async (id: number) => {
     try {
       const detail = await api.getMission(id)
       setSelected(detail)
+      setExpandedResults(new Set())
       setPopupVisible(true)
     } catch (e) {
       console.error('getMission failed:', e)
@@ -59,7 +58,27 @@ export default function History() {
 
   return (
     <div>
-      <div className="page-title">미션 히스토리</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div className="page-title" style={{ marginBottom: 18 }}>미션 히스토리</div>
+        <button
+          onClick={() => refresh(true)}
+          disabled={refreshing}
+          title="지금 새로고침 (1분마다 자동 갱신)"
+          style={{
+            marginBottom: 18, padding: '5px 13px', fontSize: 12, fontWeight: 600,
+            cursor: refreshing ? 'wait' : 'pointer', borderRadius: 8,
+            background: 'var(--bg-card)', color: 'var(--txt-muted)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          {refreshing ? '갱신 중…' : '↻ 새로고침'}
+        </button>
+        {lastSync && (
+          <span style={{ marginBottom: 18, fontSize: 11, color: 'var(--txt-muted)' }}>
+            마지막 동기화 {lastSync.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          </span>
+        )}
+      </div>
 
       {error && (
         <div style={{ color: '#f87171', fontSize: 13, marginBottom: 16, padding: '10px 14px', background: 'rgba(239,68,68,0.08)', borderRadius: 8, border: '1px solid rgba(239,68,68,0.2)' }}>
@@ -182,20 +201,47 @@ export default function History() {
                   에이전트 결과 ({selected.results.length}개)
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {selected.results.map((r) => (
-                    <div key={r.task_id} className={`event-card ${r.success ? 'success' : 'fail'}`}>
-                      <div className="event-agent">
-                        {r.success ? '✅' : '❌'} {r.agent}
-                        <span style={{ color: 'var(--txt-dim)', fontWeight: 400, marginLeft: 6 }}>· {r.task_id}</span>
+                  {selected.results.map((r) => {
+                    // 결과 전문 표시 — 길면 접고, 버튼으로 전체 펼침 (잘림 '…' 문제 해소)
+                    const COLLAPSE_AT = 2000
+                    const isLong = r.content.length > COLLAPSE_AT
+                    const expanded = expandedResults.has(r.task_id)
+                    const shown = !isLong || expanded ? r.content : r.content.slice(0, COLLAPSE_AT)
+                    return (
+                      <div key={r.task_id} className={`event-card ${r.success ? 'success' : 'fail'}`}>
+                        <div className="event-agent">
+                          {r.success ? '✅' : '❌'} {r.agent}
+                          <span style={{ color: 'var(--txt-muted)', fontWeight: 400, marginLeft: 6 }}>· {r.task_id}</span>
+                        </div>
+                        <div className="event-meta">
+                          ${r.cost.toFixed(4)} · {(r.duration_ms / 1000).toFixed(1)}s
+                          {isLong && <span style={{ marginLeft: 8 }}>· {r.content.length.toLocaleString()}자</span>}
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--txt-muted)', whiteSpace: 'pre-wrap', fontFamily: '"Cascadia Code", monospace', lineHeight: 1.5, wordBreak: 'break-word' }}>
+                          {shown}{isLong && !expanded ? '…' : ''}
+                        </div>
+                        {isLong && (
+                          <button
+                            onClick={() => setExpandedResults((prev) => {
+                              const next = new Set(prev)
+                              if (next.has(r.task_id)) next.delete(r.task_id)
+                              else next.add(r.task_id)
+                              return next
+                            })}
+                            style={{
+                              marginTop: 8, padding: '4px 12px', fontSize: 11, fontWeight: 600,
+                              cursor: 'pointer', borderRadius: 6,
+                              background: 'color-mix(in srgb, var(--accent) 12%, transparent)',
+                              color: 'var(--accent)',
+                              border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+                            }}
+                          >
+                            {expanded ? '▲ 접기' : `▼ 전체 보기 (${r.content.length.toLocaleString()}자)`}
+                          </button>
+                        )}
                       </div>
-                      <div className="event-meta">
-                        ${r.cost.toFixed(4)} · {(r.duration_ms / 1000).toFixed(1)}s
-                      </div>
-                      <div style={{ fontSize: 12, color: 'var(--txt-muted)', whiteSpace: 'pre-wrap', fontFamily: '"Cascadia Code", monospace', lineHeight: 1.5 }}>
-                        {r.content.slice(0, 500)}{r.content.length > 500 ? '…' : ''}
-                      </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               </div>
             </div>

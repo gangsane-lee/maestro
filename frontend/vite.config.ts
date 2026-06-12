@@ -6,15 +6,10 @@ export default defineConfig({
   server: {
     port: 3000,
     proxy: {
+      // WS는 프록시 안 탐 — client.ts connectMissionWs가 dev에서 :8000으로 직접 연결
       '/api': {
         target: 'http://localhost:8000',
         changeOrigin: true,
-      },
-      '/ws': {
-        target: 'ws://localhost:8000',
-        ws: true,
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ws/, '/api/missions'),
       },
     },
   },

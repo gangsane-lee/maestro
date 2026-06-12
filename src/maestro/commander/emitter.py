@@ -23,8 +23,12 @@ class EventEmitter:
     def __init__(self, bus: MessageBus | None) -> None:
         self._bus = bus
 
-    async def emit(self, topic: str, event: dict[str, Any]) -> None:
-        # type 키 자동 보장 — Commander가 명시 안 해도 외부 계약 유지.
+    async def emit_event(self, event: dict[str, Any]) -> None:
+        """event["type"]을 topic으로 추출해 publish — Commander가 dict 하나로 호출하는 경로.
+
+        type 키가 없으면 topic을 자동 주입(외부 계약 유지). bus가 None이면 무시.
+        """
+        topic = event.get("type", "")
         if "type" not in event:
             event = {"type": topic, **event}
 
@@ -35,11 +39,6 @@ class EventEmitter:
             await self._bus.publish(topic, event)
         except Exception as exc:
             logger.error("emitter_publish_failed", topic=topic, error=str(exc))
-
-    async def emit_event(self, event: dict[str, Any]) -> None:
-        """event["type"]을 topic으로 추출해 publish — Commander가 dict 하나로 호출하는 경로."""
-        topic = event.get("type", "")
-        await self.emit(topic, event)
 
 
 __all__ = ["EventEmitter"]

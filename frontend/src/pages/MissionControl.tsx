@@ -9,8 +9,10 @@ import {
   pushHistory,
   MAX_TABS,
   type AgentCard,
+  type ExecMode,
   type LogEntry,
   type LogType,
+  type TabSession,
 } from '../contexts/missions'
 import {
   SLASH_COMMANDS,
@@ -36,7 +38,7 @@ const EFFORT_OPTIONS = [
 ]
 
 // ko: Shift+Tab 모드 전환 시 로그 안내용 한국어 명칭
-const EXEC_MODES = [
+const EXEC_MODES: { value: ExecMode; icon: string; label: string; ko: string }[] = [
   { value: 'auto',      icon: '🚀', label: 'Full Auto', ko: '완전 자동 모드' },
   { value: 'auto_edit', icon: '⚡', label: 'Edit Auto', ko: '자동 편집 모드' },
   { value: 'plan',      icon: '📋', label: 'Plan',      ko: '계획 모드' },
@@ -63,6 +65,54 @@ function notifyDesktop(title: string, body: string) {
   } else if (Notification.permission === 'default') {
     Notification.requestPermission().then((p) => { if (p === 'granted') show() })
   }
+}
+
+// 결과 전문 구성 — 텔레그램 _compose_final_text와 동일 정책.
+// 단일 성공 결과=본문 전체 / 멀티=요약+최종 산출물 / 실패=마지막 본문(원인 확인)
+const RESULT_DISPLAY_MAX = 60_000
+function composeFinalText(
+  results: { agent: string; success: boolean; content: string }[],
+  summary: string,
+): string {
+  const ok = results.filter((r) => r.success && r.content.trim())
+  let body: string
+  if (ok.length === 0) {
+    const last = [...results].reverse().find((r) => r.content.trim())
+    body = last?.content.trim() || summary
+  } else if (ok.length === 1) {
+    body = ok[ok.length - 1].content.trim()
+  } else {
+    const final = ok[ok.length - 1]
+    body = summary
+      ? `${summary}\n\n━━ 최종 산출물 (${final.agent}) ━━\n\n${final.content.trim()}`
+      : final.content.trim()
+  }
+  if (body.length > RESULT_DISPLAY_MAX) {
+    body = body.slice(0, RESULT_DISPLAY_MAX) + '\n\n…(이하 생략 — 전체는 히스토리/리포트 파일 참조)'
+  }
+  return body || summary
+}
+
+// 완료 후 상세 API에서 결과 전문을 가져와 결과 배너의 요약을 교체
+const _fetchedResults = new Set<string>()
+function fetchFullResult(
+  tabId: string,
+  dbId: number,
+  summary: string,
+  patchTab: (id: string, p: Partial<TabSession> | ((t: TabSession) => Partial<TabSession>)) => void,
+) {
+  const key = `${tabId}:${dbId}`
+  if (_fetchedResults.has(key)) return
+  _fetchedResults.add(key)
+  api.getMission(dbId)
+    .then((detail) => {
+      const full = composeFinalText(detail.results ?? [], summary)
+      if (!full) return
+      patchTab(tabId, (t) => (
+        t.missionResult ? { missionResult: { ...t.missionResult, summary: full } } : {}
+      ))
+    })
+    .catch(() => {}) // 실패 시 기존 요약 유지
 }
 
 // 완료 차임 — 성공은 3음 상승 아르페지오, 실패는 2음 하강. 외부 에셋 없이 WebAudio.
@@ -403,9 +453,15 @@ export default function MissionControl() {
           break
         }
         case 'mission_done':
-          patchTab(tabId, {
-            running: false, prompt: '',
-            missionResult: { success: ev.success, summary: ev.summary ?? '', totalCost: ev.total_cost },
+          patchTab(tabId, (t) => {
+            // 이벤트의 summary는 웹용 짧은 요약(단일 결과는 600자 truncate) —
+            // 미션 상세에서 결과 전문을 가져와 표시를 교체한다 (잘림 '…' 해소)
+            const dbId = t.missionDbIds[t.missionDbIds.length - 1]
+            if (dbId != null) fetchFullResult(tabId, dbId, ev.summary ?? '', patchTab)
+            return {
+              running: false, prompt: '',
+              missionResult: { success: ev.success, summary: ev.summary ?? '', totalCost: ev.total_cost },
+            }
           })
           playChime(ev.success)
           notifyDesktop(
@@ -539,7 +595,7 @@ export default function MissionControl() {
       const idx = EXEC_MODES.findIndex((m) => m.value === activeTab?.execMode)
       const next = EXEC_MODES[(idx + 1) % EXEC_MODES.length]
       patchTab(activeTabId, (t) => ({
-        execMode: next.value as 'auto_edit' | 'plan' | 'ask',
+        execMode: next.value,
         logs: [...t.logs, mkLog('info', `  ⇄ 모드: ${next.ko} (Shift+Tab)`)],
       }))
       return
@@ -572,14 +628,15 @@ export default function MissionControl() {
     }
   }, [dd, submit, activeTab, activeTabId, patchTab, applyDropdownSel])
 
-  // 결과물 경로 클릭: Electron이면 탐색기에서 열기, 아니면 클립보드 복사 폴백
+  // 결과물 경로 클릭: Electron IPC → 웹은 백엔드 API(/api/system/open-path) →
+  // 둘 다 실패하면 클립보드 복사 폴백
   const copyPath = useCallback((text: string) => {
     const p = text.replace(/^\s+↳\s+Saved:\s+/, '').trim()
     const eapi = (window as unknown as { electronAPI?: { openPath?: (p: string) => Promise<boolean> } }).electronAPI
     if (eapi?.openPath) {
       eapi.openPath(p).then((ok) => { if (!ok) navigator.clipboard.writeText(p).catch(() => {}) })
     } else {
-      navigator.clipboard.writeText(p).catch(() => {})
+      api.openPath(p).catch(() => navigator.clipboard.writeText(p).catch(() => {}))
     }
   }, [])
 
@@ -716,7 +773,12 @@ export default function MissionControl() {
                 </span>
               </div>
               {activeTab.missionResult.summary && (
-                <div style={{ fontSize: 12.5, color: 'var(--txt)', lineHeight: 1.7, whiteSpace: 'pre-wrap', fontFamily: '"Cascadia Code","Fira Code","Consolas",monospace' }}>
+                <div style={{
+                  fontSize: 12.5, color: 'var(--txt)', lineHeight: 1.7,
+                  whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                  fontFamily: '"Cascadia Code","Fira Code","Consolas",monospace',
+                  maxHeight: '60vh', overflowY: 'auto', paddingRight: 6,
+                }}>
                   {activeTab.missionResult.summary}
                 </div>
               )}
@@ -843,7 +905,7 @@ export default function MissionControl() {
           {EXEC_MODES.map(({ value, icon, label }) => (
             <button
               key={value}
-              onClick={() => patchTab(activeTabId, { execMode: value as 'auto_edit' | 'plan' | 'ask' })}
+              onClick={() => patchTab(activeTabId, { execMode: value })}
               disabled={activeTab.running}
               style={{
                 ...S.modeBtn,

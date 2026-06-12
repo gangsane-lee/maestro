@@ -9,11 +9,11 @@ class MissionRequest(BaseModel):
     mission: str
     working_dir: str | None = None
     model_override: str | None = None  # "claude-opus-4-7-20251001" 등
-    effort: str = "balanced"           # "balanced" | "thorough" | "max"
+    effort: str = "balanced"           # "balanced" | "thorough" | "max" | "xhigh" | "ultracode"
     allow_all: bool = False            # True → bypassPermissions, False → acceptEdits
-    exec_mode: str = "auto_edit"       # "auto_edit" | "plan" | "ask"
+    exec_mode: str = "auto_edit"       # "auto" | "auto_edit" | "plan" | "ask"
     context_mission_ids: list[int] | None = None  # 탭의 이전 미션 DB ID 목록
-    source: str = "web"                # "web" | "telegram" | "cli" — 입력 경로 (히스토리 표시용)
+    source: str = "web"                # "web" | "telegram" | "cli" | "schedule" — 입력 경로 (히스토리 표시용)
 
 
 class AgentRunRequest(BaseModel):
@@ -89,6 +89,8 @@ class AgentSchema(BaseModel):
     max_turns: int
     critical: bool
     domain: str
+    is_orchestrator: bool = False
+    role: str = "worker"  # "router" | "orchestrator" | "worker" (계층 시각화용)
 
 
 class DailyStatsSchema(BaseModel):
@@ -102,6 +104,8 @@ class StatsSchema(BaseModel):
     total_missions: int
     success_rate: float
     daily: list[DailyStatsSchema]
+    # 에이전트별 7일 실행 수·비용 — {agent: {"count": int, "cost": float}} (additive)
+    agent_stats: dict[str, dict] = {}
 
 
 class AgentRunResponse(BaseModel):

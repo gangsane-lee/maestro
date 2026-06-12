@@ -2,7 +2,7 @@ import Button from 'devextreme-react/button'
 import LoadIndicator from 'devextreme-react/load-indicator'
 import Popup from 'devextreme-react/popup'
 import TextArea from 'devextreme-react/text-area'
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { ActiveMissionsContext } from '../App'
 import { api, AgentInfo } from '../api/client'
 import { STORAGE_KEYS, getJSON, setJSON } from '../lib/storage'
@@ -22,10 +22,22 @@ function loadDisabled(): string[] {
 
 type DomainFilter = 'all' | 'general' | 'dev' | 'invest' | 'wealth'
 
+// 카테고리 메타 (계층도용)
+const DOMAIN_META: Record<string, { label: string; color: string; icon: string }> = {
+  general: { label: '일반',     color: '#facc15', icon: '🧭' },
+  dev:     { label: '코딩',     color: '#60a5fa', icon: '💻' },
+  invest:  { label: '주식',     color: '#a78bfa', icon: '📈' },
+  wealth:  { label: '자산관리', color: '#34d399', icon: '💰' },
+}
+const DOMAIN_ORDER = ['general', 'dev', 'invest', 'wealth']
+
 export default function Agents() {
   const [agents,     setAgents]     = useState<AgentInfo[]>([])
   const [disabled,   setDisabled]   = useState<string[]>(() => loadDisabled())
   const [filter,     setFilter]     = useState<DomainFilter>('all')
+  const [view,       setView]       = useState<'tree' | 'grid'>('tree')
+  const [openDomain, setOpenDomain] = useState<string | null>(null) // 계층도에서 펼친 카테고리
+  const [selected,   setSelected]   = useState<AgentInfo | null>(null) // 클릭한 에이전트 상세
   const [runTarget,  setRunTarget]  = useState<AgentInfo | null>(null)
   const [task,       setTask]       = useState('')
   const [result,     setResult]     = useState<string | null>(null)
@@ -36,6 +48,20 @@ export default function Agents() {
   useEffect(() => {
     api.listAgents().then(setAgents).catch(console.error)
   }, [])
+
+  // 역할별 분류
+  const router = useMemo(() => agents.find((a) => a.role === 'router'), [agents])
+  const byDomain = useMemo(() => {
+    const m: Record<string, { orch?: AgentInfo; workers: AgentInfo[] }> = {}
+    for (const d of DOMAIN_ORDER) m[d] = { workers: [] }
+    for (const a of agents) {
+      if (a.role === 'router') continue
+      const slot = m[a.domain] ?? (m[a.domain] = { workers: [] })
+      if (a.role === 'orchestrator') slot.orch = a
+      else slot.workers.push(a)
+    }
+    return m
+  }, [agents])
 
   const toggleDisabled = (name: string) => {
     setDisabled((prev) => {
@@ -67,8 +93,41 @@ export default function Agents() {
 
   return (
     <div>
-      <div className="page-title">에이전트 ({agents.length}종)</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+        <div className="page-title" style={{ marginBottom: 0 }}>에이전트 ({agents.length}종)</div>
+        {/* 뷰 전환 */}
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+          {(['tree', 'grid'] as const).map((v) => (
+            <button
+              key={v}
+              onClick={() => setView(v)}
+              style={{
+                padding: '6px 14px', fontSize: 12, fontWeight: 700, cursor: 'pointer', borderRadius: 8,
+                border: `1px solid ${view === v ? 'transparent' : 'var(--border)'}`,
+                background: view === v ? 'linear-gradient(135deg, var(--accent), var(--accent-p))' : 'var(--bg-card)',
+                color: view === v ? '#fff' : 'var(--txt-muted)',
+              }}
+            >
+              {v === 'tree' ? '🗂 팀 구조도' : '▦ 전체 목록'}
+            </button>
+          ))}
+        </div>
+      </div>
 
+      {view === 'tree' && (
+        <AgentTree
+          router={router}
+          byDomain={byDomain}
+          openDomain={openDomain}
+          onToggleDomain={(d) => setOpenDomain((cur) => (cur === d ? null : d))}
+          onSelect={setSelected}
+          runningAgents={runningAgents}
+          disabled={disabled}
+        />
+      )}
+
+      {view === 'grid' && (
+      <>
       {/* Domain filter tabs */}
       <div className="domain-tabs">
         {(['all', 'general', 'dev', 'invest', 'wealth'] as DomainFilter[]).map((f) => (
@@ -138,6 +197,48 @@ export default function Agents() {
           )
         })}
       </div>
+      </>
+      )}
+
+      {/* 에이전트 상세 (계층도에서 클릭) */}
+      <Popup
+        visible={!!selected}
+        onHiding={() => setSelected(null)}
+        title={selected ? selected.name : ''}
+        width={460}
+        height={360}
+        dragEnabled
+        showCloseButton
+      >
+        {selected && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 8 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <span className={`badge ${selected.domain}`}>{selected.domain}</span>
+              <span className={`badge ${MODEL_SHORT[selected.model] ?? 'sonnet'}`}>{MODEL_SHORT[selected.model] ?? 'sonnet'}</span>
+              <span className="badge" style={{ background: 'rgba(148,163,184,0.15)', color: 'var(--txt-muted)' }}>
+                {selected.role === 'router' ? '라우터' : selected.role === 'orchestrator' ? '대표' : '워커'}
+              </span>
+              {selected.critical && <span className="badge gate">GATE</span>}
+              {runningAgents.has(selected.name) && <span className="badge running">RUNNING</span>}
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--txt)', lineHeight: 1.6 }}>{selected.description}</div>
+            <div style={{ fontSize: 12, color: 'var(--txt-muted)' }}>
+              모델 {MODEL_SHORT[selected.model] ?? 'sonnet'} · 최대 {selected.max_turns}턴
+              {selected.tool_names.length > 0 && ` · 도구 ${selected.tool_names.join(', ')}`}
+            </div>
+            {selected.role !== 'router' && selected.role !== 'orchestrator' && (
+              <Button
+                text="직접 실행"
+                type="default"
+                stylingMode="contained"
+                icon="play"
+                disabled={disabled.includes(selected.name)}
+                onClick={() => { setRunTarget(selected); setTask(''); setResult(null); setSelected(null) }}
+              />
+            )}
+          </div>
+        )}
+      </Popup>
 
       <Popup
         visible={!!runTarget}
@@ -175,6 +276,102 @@ export default function Agents() {
           )}
         </div>
       </Popup>
+    </div>
+  )
+}
+
+// ── 팀 계층 구조도 ────────────────────────────────────────────────────────────
+// mission_router(분류) → 4개 카테고리 대표(오케스트레이터) → 워커.
+// 카테고리 카드를 클릭하면 소속 워커가 펼쳐진다. 워커 칩 클릭 → 상세 팝업.
+interface TreeProps {
+  router?: AgentInfo
+  byDomain: Record<string, { orch?: AgentInfo; workers: AgentInfo[] }>
+  openDomain: string | null
+  onToggleDomain: (d: string) => void
+  onSelect: (a: AgentInfo) => void
+  runningAgents: Set<string>
+  disabled: string[]
+}
+
+function AgentChip({ a, onSelect, running, off }: {
+  a: AgentInfo; onSelect: (a: AgentInfo) => void; running: boolean; off: boolean
+}) {
+  return (
+    <button
+      onClick={() => onSelect(a)}
+      title={a.description}
+      className="tree-chip"
+      style={{ opacity: off ? 0.4 : 1, borderColor: running ? 'var(--mc-running)' : 'var(--border)' }}
+    >
+      <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0,
+        background: running ? 'var(--mc-running)' : a.critical ? '#f87171' : 'var(--txt-muted)',
+        boxShadow: running ? '0 0 6px var(--mc-running)' : 'none' }} />
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.name}</span>
+    </button>
+  )
+}
+
+function AgentTree({ router, byDomain, openDomain, onToggleDomain, onSelect, runningAgents, disabled }: TreeProps) {
+  return (
+    <div className="agent-tree">
+      {/* 라우터 노드 */}
+      {router && (
+        <div className="tree-router" onClick={() => onSelect(router)} title={router.description}>
+          <span style={{ fontSize: 16 }}>🔀</span>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--txt)' }}>{router.name}</div>
+            <div style={{ fontSize: 11, color: 'var(--txt-muted)' }}>분류 전담 · 모든 미션의 진입점</div>
+          </div>
+          {runningAgents.has(router.name) && <span className="badge running" style={{ marginLeft: 'auto' }}>RUNNING</span>}
+        </div>
+      )}
+
+      <div className="tree-connector">▼ 분류 후 위임</div>
+
+      {/* 4개 카테고리 */}
+      <div className="tree-domains">
+        {DOMAIN_ORDER.map((d) => {
+          const meta = DOMAIN_META[d]
+          const slot = byDomain[d] ?? { workers: [] }
+          const isOpen = openDomain === d
+          const total = (slot.orch ? 1 : 0) + slot.workers.length
+          const activeCount = [slot.orch, ...slot.workers].filter((a) => a && runningAgents.has(a.name)).length
+          return (
+            <div key={d} className={`tree-domain${isOpen ? ' open' : ''}`} style={{ borderColor: isOpen ? meta.color : 'var(--border)' }}>
+              <button className="tree-domain-head" onClick={() => onToggleDomain(d)}>
+                <span style={{ fontSize: 18 }}>{meta.icon}</span>
+                <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--txt)' }}>{meta.label}</span>
+                <span style={{ fontSize: 11, color: 'var(--txt-muted)' }}>{total}종</span>
+                {activeCount > 0 && (
+                  <span className="badge running" style={{ fontSize: 9 }}>● {activeCount}</span>
+                )}
+                <span style={{ marginLeft: 'auto', color: meta.color, fontSize: 12 }}>{isOpen ? '▲' : '▼'}</span>
+              </button>
+              {/* 대표(오케스트레이터)는 항상 표시 */}
+              {slot.orch && (
+                <div className="tree-orch" onClick={() => onSelect(slot.orch!)} title={slot.orch.description}
+                  style={{ borderLeftColor: meta.color }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: meta.color }}>대표</span>
+                  <span style={{ fontSize: 12, color: 'var(--txt)' }}>{slot.orch.name}</span>
+                  {runningAgents.has(slot.orch.name) && <span className="badge running" style={{ marginLeft: 'auto', fontSize: 9 }}>RUN</span>}
+                </div>
+              )}
+              {/* 워커는 펼쳤을 때만 */}
+              {isOpen && (
+                <div className="tree-workers">
+                  {slot.workers.map((w) => (
+                    <AgentChip key={w.name} a={w} onSelect={onSelect}
+                      running={runningAgents.has(w.name)} off={disabled.includes(w.name)} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--txt-muted)', marginTop: 12, textAlign: 'center' }}>
+        카테고리를 클릭하면 소속 워커가 펼쳐집니다 · 에이전트 칩을 클릭하면 상세가 열립니다
+      </div>
     </div>
   )
 }

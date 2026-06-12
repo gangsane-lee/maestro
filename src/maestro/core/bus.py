@@ -59,11 +59,11 @@ class InProcessMessageBus:
         if not handlers:
             return
         # 모든 핸들러 병렬 호출 — 한 핸들러 실패해도 다른 곳 영향 없음.
-        results = await asyncio.gather(
+        # (_safe_call이 예외를 내부에서 삼키므로 gather 반환값은 사용하지 않는다.)
+        await asyncio.gather(
             *(self._safe_call(h, topic, event) for h in handlers),
             return_exceptions=False,
         )
-        del results  # explicit drop — gather 결과는 안에서 처리됨
 
     async def _safe_call(self, handler: EventHandler, topic: str, event: Event) -> None:
         try:

@@ -26,6 +26,12 @@ SUMMARIZE_SYSTEM = (
 )
 
 
+def _summary_fallback(success_count: int, fail_count: int, *, failed: bool) -> str:
+    """LLM 요약 불가/실패 시의 정형 요약 문구."""
+    status = "실패" if failed else "완료"
+    return f"임무 {status}. {success_count}개 성공, {fail_count}개 실패."
+
+
 async def save_report(working_dir: Path, result: MissionResult) -> Path:
     """미션 결과를 `workspace/missions/{YYYYMMDD_HHMM}_{slug}.md`에 저장."""
     missions_dir = working_dir / "missions"
@@ -88,7 +94,7 @@ async def summarize_mission(
         text = results[0].content.strip()
         return text[:600] + ("…" if len(text) > 600 else "")
     if not results or success_count == 0:
-        return f"임무 실패. {success_count}개 성공, {fail_count}개 실패."
+        return _summary_fallback(success_count, fail_count, failed=True)
 
     results_text = "\n\n".join(
         f"[{r.agent} / {r.task_id}] {'✅' if r.success else '❌'}\n"
@@ -111,10 +117,10 @@ async def summarize_mission(
             max_turns=1,
             run_options=RunOptions(model_override="claude-haiku-4-5-20251001"),
         )
-        return summary or f"임무 완료. {success_count}개 성공, {fail_count}개 실패."
+        return summary or _summary_fallback(success_count, fail_count, failed=False)
     except Exception as exc:
         logger.warning("summarize_failed", error=str(exc))
-        return f"임무 완료. {success_count}개 성공, {fail_count}개 실패."
+        return _summary_fallback(success_count, fail_count, failed=False)
 
 
 __all__ = ["save_report", "summarize_mission", "SUMMARIZE_SYSTEM"]

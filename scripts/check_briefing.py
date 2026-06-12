@@ -3,10 +3,14 @@
 마에스트로 데이터베이스에서 뉴스 브리핑 정보 조회
 """
 import sqlite3
-import json
+import sys
 from pathlib import Path
 
-db_path = Path(__file__).parent / "data" / "missions.db"
+# Windows 한국어 로케일(cp949)에서 이모지 출력 깨짐 방지
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+db_path = Path(__file__).resolve().parents[1] / "data" / "missions.db"
 
 def check_briefing_data():
     """데이터베이스 조회 및 뉴스 브리핑 정보 출력"""

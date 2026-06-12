@@ -23,12 +23,18 @@ import structlog
 
 from ..core.news import fetch_google_news, format_briefing_text
 from ..core.storage import MissionStorage
-from ..telegram.bot import send_notification
+from ..telegram.bot import _compose_final_text, send_notification
 
 logger = structlog.get_logger()
 
 _POLL_SEC = 30.0
-_WS_TIMEOUT_SEC = 3600      # 예약 미션 1건 최대 대기: 1시간
+_last_tick: float = 0.0
+
+
+def scheduler_alive(max_age_sec: float = 90.0) -> bool:
+    """스케줄러 루프가 최근에 돌았는지 — /api/stats/health용."""
+    return _last_tick > 0 and (time.time() - _last_tick) < max_age_sec
+_WS_TIMEOUT_SEC = 7200      # 예약 미션 1건 최대 대기: 2시간
 _HTTP_CONNECT_TIMEOUT = 30  # 초기 TCP/HTTP 연결 타임아웃 (초)
 
 
@@ -122,7 +128,9 @@ async def _run_scheduled(sched: dict) -> None:
                     if sched.get("notify_telegram"):
                         await send_notification(f"⏰ [{name}] 예약 미션 시작 실패 (HTTP {resp.status})")
                     return
-                mission_id = (await resp.json())["mission_id"]
+                _start = await resp.json()
+                mission_id = _start["mission_id"]
+                db_id = _start.get("db_id")
 
             logger.info("schedule_mission_started", schedule=name, mission_id=mission_id)
 
@@ -142,6 +150,15 @@ async def _run_scheduled(sched: dict) -> None:
                     if t in ("error", "cancelled"):
                         summary = str(event.get("message", t))
                         break
+
+            # summary는 웹 UI용 짧은 요약 — 텔레그램에는 미션 상세에서 결과 전문 사용
+            if db_id:
+                try:
+                    async with session.get(f"{base_url}/api/missions/{db_id}") as dresp:
+                        if dresp.status == 200:
+                            summary = _compose_final_text(await dresp.json(), summary)
+                except Exception as exc:
+                    logger.warning("schedule_detail_fetch_failed", schedule=name, error=str(exc)[:120])
     except Exception as exc:
         logger.error("schedule_run_error", schedule=name, error=str(exc)[:200])
         summary = f"실행 오류: {exc}"
@@ -175,6 +192,20 @@ async def run_news_watch(watch: dict, storage: MissionStorage) -> list[dict]:
     return items
 
 
+_snap_done_date: str | None = None  # 이 프로세스에서 스냅샷 마친 날짜 (중복 발화 가드)
+
+
+async def _take_daily_snapshot(storage: MissionStorage, date: str) -> None:
+    try:
+        from .routes.portfolio import take_snapshot
+        await take_snapshot(storage, date)
+        logger.info("asset_snapshot_saved", date=date)
+    except Exception as exc:
+        logger.warning("asset_snapshot_failed", date=date, error=str(exc)[:150])
+        global _snap_done_date
+        _snap_done_date = None  # 실패 시 다음 틱에 재시도 허용
+
+
 # ── 폴링 루프 ────────────────────────────────────────────────────────────────
 
 async def scheduler_loop(storage: MissionStorage) -> None:
@@ -182,10 +213,12 @@ async def scheduler_loop(storage: MissionStorage) -> None:
 
     next_run_at을 먼저 갱신한 뒤 실행하므로 미션이 오래 걸려도 중복 트리거 없음.
     """
+    global _last_tick
     logger.info("scheduler_started", poll_sec=_POLL_SEC)
     while True:
         try:
             now = time.time()
+            _last_tick = now
             for sched in await storage.due_schedules(now):
                 next_run = compute_next_run(sched["schedule_type"], sched["schedule_value"], after=now)
                 await storage.update_schedule(
@@ -201,6 +234,13 @@ async def scheduler_loop(storage: MissionStorage) -> None:
                 next_run = compute_next_news_run(watch["time"], watch.get("days"), after=now)
                 await storage.update_news_watch(watch["id"], {"next_run_at": next_run})
                 asyncio.create_task(run_news_watch(watch, storage))
+
+            # 일별 자산 스냅샷 — 오늘 날짜 행이 없으면 1회 기록 (00:00 이후 첫 틱)
+            global _snap_done_date
+            today = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+            if _snap_done_date != today and await storage.latest_snapshot_date() != today:
+                _snap_done_date = today  # 즉시 가드 — 30초 내 중복 발화 방지
+                asyncio.create_task(_take_daily_snapshot(storage, today))
         except asyncio.CancelledError:
             logger.info("scheduler_stopped")
             raise

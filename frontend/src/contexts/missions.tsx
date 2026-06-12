@@ -32,6 +32,9 @@ export interface MissionResult {
   totalCost: number
 }
 
+// 백엔드 routes/missions.py의 exec_mode 4종과 1:1 (schemas.py 참고)
+export type ExecMode = 'auto' | 'auto_edit' | 'plan' | 'ask'
+
 export interface TabSession {
   tabId: string
   label: string
@@ -47,7 +50,7 @@ export interface TabSession {
   missionId: string | null
   missionResult: MissionResult | null
   permissionLevel: 'default' | 'max'
-  execMode: 'auto_edit' | 'plan' | 'ask'
+  execMode: ExecMode
   missionDbIds: number[]
 }
 

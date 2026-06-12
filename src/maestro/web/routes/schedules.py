@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from fastapi import APIRouter, HTTPException
@@ -85,7 +86,7 @@ async def update_schedule(schedule_id: int, req: ScheduleUpdate) -> dict:
     if not sched:
         raise HTTPException(status_code=404, detail="스케줄 없음")
 
-    fields = {k: v for k, v in req.model_dump(exclude_unset=True).items()}
+    fields = req.model_dump(exclude_unset=True)
     # 주기 변경 시 다음 실행 시각 재계산
     if "schedule_type" in fields or "schedule_value" in fields:
         stype = fields.get("schedule_type", sched["schedule_type"])
@@ -119,7 +120,6 @@ async def delete_schedule(schedule_id: int) -> dict:
 @router.post("/{schedule_id}/run")
 async def run_now(schedule_id: int) -> dict:
     """즉시 1회 실행 (스케줄 주기는 건드리지 않음)."""
-    import asyncio
     sched = await _require_storage().get_schedule(schedule_id)
     if not sched:
         raise HTTPException(status_code=404, detail="스케줄 없음")

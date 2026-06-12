@@ -5,6 +5,10 @@ import { useNavigate } from 'react-router-dom'
 import { api, MissionSummary, QueueState, Stats } from '../api/client'
 import { ActiveMissionsContext } from '../App'
 import AgentVillage, { AGENT_META } from '../components/AgentVillage'
+import {
+  BriefingWidget, InsightPanel, StatusStrip, UsageTiles,
+} from '../components/dashboard/Widgets'
+import SourceBadge from '../components/SourceBadge'
 import { STORAGE_KEYS, getJSON } from '../lib/storage'
 
 // ── 날짜/비용 포매터 ──────────────────────────────────────────────────────────
@@ -26,13 +30,13 @@ export default function Dashboard() {
   const [missions, setMissions] = useState<MissionSummary[]>([])
   const [queue, setQueue]     = useState<QueueState | null>(null)
   const navigate              = useNavigate()
-  const { runningAgents } = useContext(ActiveMissionsContext)
+  const { runningAgents, allAgents } = useContext(ActiveMissionsContext)
 
   useEffect(() => {
     let cancelled = false
     const refresh = () => {
       api.getStats().then((s) => { if (!cancelled) setStats(s) }).catch(console.error)
-      api.listMissions(10).then((m) => { if (!cancelled) setMissions(m) }).catch(console.error)
+      api.listMissions(100).then((m) => { if (!cancelled) setMissions(m) }).catch(console.error)
       api.getQueueState().then((q) => { if (!cancelled) setQueue(q) }).catch(() => {})
     }
     refresh()
@@ -55,29 +59,23 @@ export default function Dashboard() {
     [],
   )
 
+  // 도메인 매핑 — API의 allAgents 우선, 없으면 AGENT_META 폴백
+  const agentDomains = useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const [name, meta] of Object.entries(AGENT_META)) map[name] = meta.domain
+    for (const a of allAgents) map[a.name] = a.domain
+    return map
+  }, [allAgents])
+
   return (
     <div>
       <div className="page-title">대시보드</div>
 
-      {/* 통계 타일 */}
-      <div className="stats-grid">
-        <div className="stat-card">
-          <div className="stat-label">총 누적 비용</div>
-          <div className="stat-value orange">{stats ? formatCost(stats.total_cost) : '—'}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">전체 미션</div>
-          <div className="stat-value blue">{stats?.total_missions ?? '—'}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">성공률</div>
-          <div className="stat-value green">{stats ? `${stats.success_rate}%` : '—'}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">에이전트</div>
-          <div className="stat-value">22종</div>
-        </div>
-      </div>
+      {/* 시스템 상태 스트립 — 백엔드·봇·스케줄러·디스크/RAM */}
+      <StatusStrip />
+
+      {/* 사용량·비용 타일 6종 */}
+      <UsageTiles stats={stats} />
 
       {/* 에이전트 오피스 (2D) — 작업 시 책상으로 출근, 끝나면 라운지에서 배회 */}
       <div className="section-card" style={{ padding: 0, overflow: 'hidden' }}>
@@ -136,6 +134,12 @@ export default function Dashboard() {
         </div>
       )}
 
+      {/* 활동 인사이트 | 오늘의 브리핑·다음 일정 */}
+      <div className="dash-row">
+        <InsightPanel stats={stats} agentDomains={agentDomains} />
+        <BriefingWidget />
+      </div>
+
       {/* 최근 7일 비용 차트 */}
       <div className="section-card">
         <h3>최근 7일 일별 비용 (USD)</h3>
@@ -145,11 +149,11 @@ export default function Dashboard() {
         </Chart>
       </div>
 
-      {/* 최근 미션 목록 */}
+      {/* 최근 미션 목록 — source 배지 + 바로 재실행 */}
       <div className="section-card">
         <h3>최근 미션</h3>
         <DataGrid
-          dataSource={missions}
+          dataSource={missions.slice(0, 10)}
           showBorders={false}
           rowAlternationEnabled
           onRowClick={(e) => navigate(`/history?id=${e.data.id}`)}
@@ -158,12 +162,24 @@ export default function Dashboard() {
           <Column dataField="started_at" caption="시간" width={140}
             calculateCellValue={(r: MissionSummary) => formatDate(r.started_at)} />
           <Column dataField="mission" caption="임무" />
-          <Column dataField="success" caption="결과" width={70}
+          <Column dataField="source" caption="경로" width={100} alignment="center"
+            cellRender={({ data }: { data: MissionSummary }) => <SourceBadge source={data.source} />} />
+          <Column dataField="success" caption="결과" width={64} alignment="center"
             cellRender={({ value }: { value: boolean }) => (
               <span>{value ? '✅' : '❌'}</span>
             )} />
           <Column dataField="total_cost" caption="비용" width={90}
             calculateCellValue={(r: MissionSummary) => formatCost(r.total_cost)} />
+          <Column caption="" width={92} alignment="center"
+            cellRender={({ data }: { data: MissionSummary }) => (
+              <button
+                className="dash-rerun"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  navigate('/mission', { state: { prefill: data.mission } })
+                }}
+              >↻ 재실행</button>
+            )} />
           <Paging enabled={false} />
         </DataGrid>
       </div>

@@ -106,6 +106,19 @@ export default function Usage() {
         </div>
         {usage?.account?.available ? (
           <>
+            {usage.account.stale && (
+              <div style={{
+                fontSize: 11, color: 'var(--warn)', marginBottom: 10,
+                padding: '5px 10px', borderRadius: 6,
+                background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)',
+              }}>
+                ⏳ {usage.account.stale_reason ?? '일시적 조회 제한'} — {
+                  usage.account.fetched_at
+                    ? `${new Date(usage.account.fetched_at * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} 기준 값 표시 중`
+                    : '마지막 값 표시 중'
+                }
+              </div>
+            )}
             <LimitBar label="현재 세션" note="5시간 윈도우" window={usage.account.session} />
             <LimitBar label="주간 한도 — 모든 모델" window={usage.account.weekly} />
             <LimitBar label="주간 한도 — Sonnet 전용" window={usage.account.weekly_sonnet} />

@@ -54,6 +54,13 @@ ruff              = "^0.9"
 line-length = 88
 target-version = ["py312"]
 
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint.per-file-ignores]
+# 진입점은 import 전에 stdout을 UTF-8로 재구성해야 한다(Windows cp949 방지) → E402 불가피
+"src/maestro/web/main.py" = ["E402"]
+
 [tool.pytest.ini_options]
 testpaths    = ["tests"]
 asyncio_mode = "auto"

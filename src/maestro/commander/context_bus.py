@@ -84,14 +84,8 @@ ORCHESTRATORS: frozenset[str] = frozenset(
 )
 
 
-def downstream_agents(source_agent: str) -> list[str]:
-    """주어진 source agent의 완료 결과가 자동 전달돼야 하는 후속 agent 목록."""
-    return AUTO_CONTEXT_MAP.get(source_agent, [])
-
-
 __all__ = [
     "AUTO_CONTEXT_MAP",
     "INVEST_AGENTS",
     "ORCHESTRATORS",
-    "downstream_agents",
 ]

@@ -79,6 +79,8 @@ export interface AgentInfo {
   max_turns: number
   critical: boolean
   domain: string // 'general' | 'dev' | 'invest' | 'wealth'
+  is_orchestrator?: boolean
+  role?: 'router' | 'orchestrator' | 'worker'
 }
 
 // 뉴스 브리핑 (v6)
@@ -87,6 +89,7 @@ export interface NewsItem {
   link: string
   source: string
   published: string
+  published_ts?: number // epoch sec — 48시간 필터·최신순 정렬 기준 (v6 이후 수집분)
 }
 
 export interface NewsWatch {
@@ -103,11 +106,48 @@ export interface NewsWatch {
   created_at: number
 }
 
+export interface AgentStat {
+  count: number
+  cost: number
+}
+
+export interface HealthState {
+  uptime_sec: number
+  telegram: boolean
+  scheduler: boolean
+  queue: QueueState
+  system: {
+    disk_free_gb: number
+    disk_total_gb: number
+    ram_used_pct: number | null
+  }
+}
+
+export interface TickerQuote {
+  id: number
+  symbol: string
+  ticker?: string          // 표시용 티커 (.KS 등 접미사 제거)
+  label: string
+  name?: string
+  market?: string          // KR / US
+  market_state?: string    // REGULAR / PRE / POST / CLOSED
+  market_label?: string    // 정규장 / 프리장 / 애프터장 / 장마감
+  price?: number
+  change?: number          // 등락액 (+/-)
+  change_pct?: number
+  regular_price?: number   // 정규장 가격 (프리/애프터 때 참고)
+  prev_close?: number
+  is_extended?: boolean    // 프리/애프터 세션 여부
+  currency?: string
+  error?: string
+}
+
 export interface Stats {
   total_cost: number
   total_missions: number
   success_rate: number
   daily: { date: string; total_cost: number; mission_count: number }[]
+  agent_stats?: Record<string, AgentStat> // 최근 7일 에이전트별 실행 수·비용
 }
 
 // Claude 계정 사용량 한도 윈도우 (claude.ai 설정 화면과 동일 수치)
@@ -119,6 +159,8 @@ export interface UsageWindow {
 export interface AccountUsage {
   available: boolean
   reason?: string
+  stale?: boolean         // 일시 실패(429 등) — 마지막 성공값 표시 중
+  stale_reason?: string
   plan?: string | null
   session?: UsageWindow | null        // 현재 세션 (5시간)
   weekly?: UsageWindow | null         // 주간 — 모든 모델
@@ -251,6 +293,86 @@ export const api = {
 
   fetchNewsNow: (id: number) =>
     request<{ keyword: string; items: NewsItem[] }>(`/news/watches/${id}/fetch`, { method: 'POST' }),
+
+  // 실행 중 에이전트 글로벌 스냅샷 (텔레그램·예약 미션 포함)
+  getActiveAgents: () =>
+    request<{ agents: string[]; queue: QueueState }>('/stats/active'),
+
+  // 시스템 헬스 (uptime·봇·스케줄러·디스크/RAM)
+  getHealth: () => request<HealthState>('/stats/health'),
+
+  // ADMIN — 잠금 비밀번호 (DB에 PBKDF2 해시로 저장)
+  adminVerify: (password: string) =>
+    request<{ ok: boolean }>('/admin/verify', { method: 'POST', body: JSON.stringify({ password }) }),
+
+  adminChangePassword: (current: string, newPassword: string) =>
+    request<{ ok: boolean }>('/admin/change-password', {
+      method: 'POST', body: JSON.stringify({ current, new: newPassword }),
+    }),
+
+  // 로컬 시스템 연동 — 웹 버전에서 Electron IPC 대체 (탐색기에서 경로 열기)
+  openPath: (path: string) =>
+    request<{ opened: string }>('/system/open-path', { method: 'POST', body: JSON.stringify({ path }) }),
+
+  // 관심종목 시세
+  getQuotes: () => request<{ items: TickerQuote[] }>('/quotes'),
+  createTickerWatch: (body: { symbol: string; label?: string }) =>
+    request<TickerQuote>('/quotes/watches', { method: 'POST', body: JSON.stringify(body) }),
+  deleteTickerWatch: (id: number) =>
+    request<{ deleted: number }>(`/quotes/watches/${id}`, { method: 'DELETE' }),
+
+  reorderTickerWatches: (ids: number[]) =>
+    request<{ ok: boolean; count: number }>('/quotes/watches/reorder', {
+      method: 'POST', body: JSON.stringify({ ids }),
+    }),
+
+  getMarketIndices: () =>
+    request<{ groups: { key: string; items: MarketIndex[] }[] }>('/portfolio/indices'),
+
+  getSentiment: () => request<MarketSentiment>('/portfolio/sentiment'),
+
+  getDeposit: () => request<{ amount_krw: number; amount_usd: number }>('/portfolio/deposit'),
+  setDeposit: (body: { amount_krw?: number; amount_usd?: number }) =>
+    request<{ ok: boolean; amount_krw: number; amount_usd: number }>('/portfolio/deposit', {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+
+  // 일별 자산 스냅샷 (자산 추이 그래프·테이블)
+  getSnapshots: (start: string, end: string) =>
+    request<{ items: AssetSnapshot[] }>(`/portfolio/snapshots?start=${start}&end=${end}`),
+  createSnapshotNow: () =>
+    request<AssetSnapshot>('/portfolio/snapshot', { method: 'POST' }),
+}
+
+export interface AssetSnapshot {
+  date: string
+  total_asset: number
+  eval_amount: number
+  purchase_amount: number
+  eval_pnl: number
+  realized_pnl: number
+  pnl_rate: number
+  cash_deposit: number
+  usd_krw: number
+}
+
+export interface MarketIndex {
+  name: string
+  symbol: string
+  price: number | null
+  change: number | null
+  change_pct: number | null
+  error?: string
+}
+
+export interface MarketSentiment {
+  available: boolean
+  score?: number
+  rating?: string
+  label?: string
+  prev_close?: number
+  prev_week?: number
+  prev_month?: number
 }
 
 export function connectMissionWs(

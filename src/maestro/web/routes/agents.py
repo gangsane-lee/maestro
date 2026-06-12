@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import structlog
 from fastapi import APIRouter, HTTPException
 
 from ...agents.executor import AgentExecutor
@@ -14,15 +13,10 @@ from ...core.models import MissionContext, Task
 from ..schemas import AgentRunRequest, AgentRunResponse, AgentSchema
 from ._utils import resolve_working_dir
 
-logger = structlog.get_logger()
-
 router = APIRouter(prefix="/api/agents", tags=["agents"])
 
 _client: ClaudeClient | None = None
 _default_workspace: Path = Path.cwd()
-
-_DEV_AGENTS = {"general", "frontend", "backend", "database", "devops", "tester", "code_reviewer", "docs_writer", "dev_orch"}
-_INVEST_AGENTS = {"market_data", "strategy", "backtester", "risk_manager", "reporter", "invest_orch"}
 
 
 def init(client: ClaudeClient, workspace: Path) -> None:
@@ -35,7 +29,9 @@ def init(client: ClaudeClient, workspace: Path) -> None:
 async def list_agents() -> list[AgentSchema]:
     result = []
     for name, cfg in AGENT_REGISTRY.items():
-        domain = "dev" if name in _DEV_AGENTS else "invest"
+        role = ("router" if name == "mission_router"
+                else "orchestrator" if cfg.is_orchestrator
+                else "worker")
         result.append(AgentSchema(
             name=name,
             description=cfg.description,
@@ -43,7 +39,9 @@ async def list_agents() -> list[AgentSchema]:
             tool_names=cfg.tool_names,
             max_turns=cfg.max_turns,
             critical=cfg.critical,
-            domain=domain,
+            domain=cfg.domain,
+            is_orchestrator=cfg.is_orchestrator,
+            role=role,
         ))
     return result
 

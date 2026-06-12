@@ -20,11 +20,13 @@ from maestro.core.bus import InProcessMessageBus
 from maestro.core.claude import RunOptions
 from maestro.core.telemetry import bind_context, new_trace_id
 
-PARSER_JSON = """{
-  "phases": [
-    [{"id": "orch_1", "agent": "dev_orch", "description": "Build app", "depends_on": [], "context_keys": [], "critical": true}]
-  ]
-}"""
+# mission_router가 반환하는 route 계약 (complex → dev_orch 위임)
+ROUTE_JSON = (
+    "Routing.\n```json\n"
+    '{"output_type": "route", "complexity": "complex", "domain": "dev", '
+    '"orchestrator": "dev_orch", "reason": "full-stack build"}'
+    "\n```"
+)
 
 ORCH_OUTPUT = (
     "Plan ready.\n```json\n"
@@ -52,8 +54,8 @@ class MockClient:
         })
         if "summarizer" in system_prompt:
             return "요약 완료", 0.0
-        if agent_name == "commander":  # 파서 호출 (시스템 프롬프트 문구 무관)
-            return PARSER_JSON, 0.0
+        if agent_name == "mission_router":  # 분류 라우터 → route JSON
+            return ROUTE_JSON, 0.0
         if agent_name == "dev_orch":
             return ORCH_OUTPUT, 0.01
         return f"[{agent_name}] done", 0.01
@@ -84,11 +86,12 @@ async def test_standard_path(tmp: Path) -> None:
 
     assert result.success, "미션 실패"
     by_task = {r.task_id: r for r in result.results}
-    assert "orch_1" in by_task and "orch_1__be_1" in by_task, f"task 누락: {list(by_task)}"
+    # complex route → route_orch(dev_orch 위임) → route_orch__be_1(확장 sub-task)
+    assert "route_orch" in by_task and "route_orch__be_1" in by_task, f"task 누락: {list(by_task)}"
 
-    sub = by_task["orch_1__be_1"]
-    assert sub.parent_task_id == "orch_1", f"parent_task_id 오류: {sub.parent_task_id}"
-    assert by_task["orch_1"].parent_task_id is None
+    sub = by_task["route_orch__be_1"]
+    assert sub.parent_task_id == "route_orch", f"parent_task_id 오류: {sub.parent_task_id}"
+    assert by_task["route_orch"].parent_task_id is None
 
     for r in result.results:
         assert r.trace_id == trace_id, f"trace_id 미주입: {r.task_id}"
@@ -119,10 +122,10 @@ async def test_parser_cache_hit(tmp: Path) -> None:
     mission = "Build a brand-new unique inventory system"  # 캐시 싱글톤과 충돌 없는 고유 텍스트
     with bind_context(trace_id=new_trace_id()):
         await commander.run(mission)
-    parser_calls_before = sum(1 for c in client.calls if c["agent"] == "commander")
+    parser_calls_before = sum(1 for c in client.calls if c["agent"] == "mission_router")
     with bind_context(trace_id=new_trace_id()):
         await commander.run(mission)
-    parser_calls_after = sum(1 for c in client.calls if c["agent"] == "commander")
+    parser_calls_after = sum(1 for c in client.calls if c["agent"] == "mission_router")
     assert parser_calls_before == parser_calls_after == 1, \
         f"캐시 미작동: before={parser_calls_before}, after={parser_calls_after}"
     print("  parser 캐시 hit (두 번째 호출 LLM 생략): OK")

@@ -95,10 +95,10 @@ class Commander:
             elif not run_options.model_override:
                 run_options = dataclasses.replace(run_options, model_override=route.model)
         else:
-            # 표준/복잡 경로: 파서 모델은 항상 라우터 판단을 따른다.
-            # 사용자 model_override(예: fable)는 실행 에이전트에만 적용 —
-            # 분류 작업에 최고가 모델을 쓰면 'Analyzing mission'만 길어진다.
-            graph = await self._parser.parse(mission, model_override=route.model)
+            # 비-fast 경로: mission_router(haiku) 에이전트가 분류·계획을 담당한다.
+            # 사용자 model_override는 실행 에이전트에만 적용되고, 라우터 분류는
+            # 항상 haiku라 'Analyzing mission' 지연이 최소화된다.
+            graph = await self._parser.parse(mission)
         context = MissionContext()
         all_results: list[AgentResult] = []
         overall_success = True

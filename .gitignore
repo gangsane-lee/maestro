@@ -1,22 +1,38 @@
+# ── 시크릿 / 환경 ──────────────────────────────────────────────
 .env
 .env.local
 frontend/.env.local
-frontend/node_modules/
-frontend/dist/
+
+# ── Python ────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
 *.egg-info/
 dist/
 .venv/
-htmlcov/
 .mypy_cache/
-data/missions.db
+.ruff_cache/
+htmlcov/
+
+# ── Frontend ──────────────────────────────────────────────────
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+
+# ── 런타임 데이터 (로컬 전용) ──────────────────────────────────
+data/*.db
 data/*.csv
+data/telegram_context.json
 data/backtest_results/
 data/reports/
 workspace/
-electron/node_modules/
-dist-electron/
-backend-dist/
 logs/
-data/telegram_context.json
+
+# ── 런처 (Edge 전용 프로필 런타임) ────────────────────────────
+launcher/profile/
+
+# ── 백업 / 아카이브 ───────────────────────────────────────────
+*.zip
+
+# ── OS ────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db

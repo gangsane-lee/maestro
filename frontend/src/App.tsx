@@ -1,6 +1,6 @@
 import Drawer from 'devextreme-react/drawer'
 import List from 'devextreme-react/list'
-import { Component, createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BrowserRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, type AgentInfo } from './api/client'
 import AgentStatusBar from './components/AgentStatusBar'
@@ -18,6 +18,8 @@ const Agents    = lazy(() => import('./pages/Agents'))
 const Usage     = lazy(() => import('./pages/Usage'))
 const Schedules = lazy(() => import('./pages/Schedules'))
 const News      = lazy(() => import('./pages/News'))
+const Portfolio = lazy(() => import('./pages/Portfolio'))
+const Admin     = lazy(() => import('./pages/Admin'))
 
 const LazyFallback = () => (
   <div style={{ padding: 24, color: 'var(--txt-muted)', fontSize: 12 }}>로딩 중...</div>
@@ -80,12 +82,14 @@ export const ActiveMissionsContext = createContext<{
 
 const NAV_ITEMS = [
   { id: '/',          text: '대시보드', icon: 'home' },
-  { id: '/mission',   text: '명령 입력창', icon: 'rocket' },
+  { id: '/mission',   text: '명령 입력창', icon: 'message' },
   { id: '/schedules', text: '예약 미션', icon: 'event' },
-  { id: '/news',      text: '뉴스 브리핑', icon: 'doc' },
+  { id: '/news',       text: '뉴스 브리핑', icon: 'doc' },
+  { id: '/portfolio', text: '증권',  icon: 'chart' },
   { id: '/history',   text: '히스토리',  icon: 'clock' },
   { id: '/agents',    text: '에이전트', icon: 'group' },
   { id: '/usage',     text: '비용 현황', icon: 'chart' },
+  { id: '/admin',     text: 'ADMIN',     icon: 'preferences' },
 ]
 
 function NavContent() {
@@ -172,10 +176,12 @@ function Layout() {
                 <Route path="/"          element={<Dashboard />} />
                 <Route path="/mission"   element={<MissionControl />} />
                 <Route path="/schedules" element={<Schedules />} />
-                <Route path="/news"      element={<News />} />
+                <Route path="/news"       element={<News />} />
+                <Route path="/portfolio" element={<Portfolio />} />
                 <Route path="/history"   element={<History />} />
                 <Route path="/agents"    element={<Agents />} />
                 <Route path="/usage"     element={<Usage />} />
+                <Route path="/admin"     element={<Admin />} />
               </Routes>
             </Suspense>
           </div>
@@ -203,6 +209,27 @@ export default function App() {
   // 에이전트 상태 (기존 호환 유지)
   const runningRef = useRef<Set<string>>(new Set())
   const [runningAgents, setRunningAgents] = useState<Set<string>>(new Set())
+
+  // 외부발 미션(텔레그램·예약 등)의 활성 에이전트 — 10초 폴링으로 동기화.
+  // 웹 탭 미션은 WS로 즉시 반영되고, 외부 미션은 이 폴링이 커버한다.
+  const [externalAgents, setExternalAgents] = useState<Set<string>>(new Set())
+  useEffect(() => {
+    let cancelled = false
+    const poll = () => {
+      api.getActiveAgents()
+        .then((r) => { if (!cancelled) setExternalAgents(new Set(r.agents)) })
+        .catch(() => {})
+    }
+    poll()
+    const id = setInterval(poll, 10_000)
+    return () => { cancelled = true; clearInterval(id) }
+  }, [])
+
+  // 로컬(WS) + 외부(폴링) 합집합 — UI 전체가 이것을 소비
+  const mergedRunningAgents = useMemo(
+    () => new Set([...runningAgents, ...externalAgents]),
+    [runningAgents, externalAgents],
+  )
 
   // 탭별 에이전트 상태
   const runningByTabRef = useRef<Map<string, { label: string; agents: string[] }>>(new Map())
@@ -280,7 +307,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ThemeContext.Provider value={{ theme, toggleTheme, brightness, setBrightness }}>
-        <ActiveMissionsContext.Provider value={{ runningAgents, runningByTab, allAgents, setAgentRunning }}>
+        <ActiveMissionsContext.Provider value={{ runningAgents: mergedRunningAgents, runningByTab, allAgents, setAgentRunning }}>
           <MissionTabsProvider>
             <BrowserRouter>
               <Layout />

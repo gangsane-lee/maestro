@@ -14,10 +14,12 @@ class AgentConfig:
     name: str
     description: str
     system_prompt: str
+    # tool_names는 UI 표시용 메타데이터 — 실제 도구는 Claude Code CLI 내장(Bash/Read/Write 등),
+    # 실행 통제는 permission_mode로만 이루어진다 (core/claude.py 참고).
     tool_names: list[str] = field(default_factory=list)  # "file", "bash", "market"
     max_turns: int = 15
-    max_tokens: int = 8192
     critical: bool = True
+    domain: str = "general"                 # "general" | "dev" | "invest" | "wealth" (UI 분류)
     is_orchestrator: bool = False           # True → TaskGraph JSON 반환 에이전트
     orchestrator_domain: str | None = None  # "general" | "dev" | "invest" | "wealth"
 

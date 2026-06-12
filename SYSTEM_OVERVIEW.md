@@ -10,15 +10,15 @@
 ## 1. 시스템 한 줄 요약
 
 **MAESTRO** (Multi-Agent Execution, Synthesis & Task Routing Orchestrator, 구 AgentTower)
-— 자연어 미션을 22종 LLM 에이전트로 자동 분해·실행하는 개인용 데스크톱 앱.
+— 자연어 미션을 28종 LLM 에이전트로 자동 분해·실행하는 개인용 데스크톱 앱.
 입력 경로 3개(데스크톱 UI · 텔레그램 봇 · 예약 스케줄러), 부가 기능으로 뉴스 브리핑·계정 사용량 연동.
 
 | 항목 | 값 |
 |---|---|
 | 위치 | `C:\Users\kanz9\Desktop\code\maestro` |
-| 스택 | FastAPI(백엔드) + React 18/Vite/DevExtreme(프런트) + Electron(데스크톱) + SQLite |
+| 스택 | FastAPI(백엔드) + React 18/Vite/DevExtreme(프런트, Edge 앱 모드 창으로 표시) + SQLite |
 | LLM | claude-agent-sdk, **MAX 계정 CLI 인증** (API 키 사용 금지) |
-| 실행 | `.\run.ps1` 또는 바탕화면/시작메뉴 "MAESTRO" 바로가기. 백엔드는 상시 서비스(아래 §8) |
+| 실행 | 바탕화면 **"MAESTRO Web"**(Edge 앱 모드, 리포 내 `launcher/`) 또는 `.\run.ps1`(동일 위임). **Electron은 2026-06-12 제거**(소스는 `../_archive/electron_backup.zip` 보존). 백엔드는 상시 서비스(아래 §8) |
 | CLI | `poetry run maestro`(REPL) / `maestro-web`(서버) / `maestro-telegram`(봇 독립 실행) |
 | 데이터 | dev: `./data/missions.db`, `./workspace/` · Electron 배포: `%APPDATA%\maestro\` |
 | git | initial commit 1개뿐, **모든 작업이 미커밋 상태** — 커밋은 사용자 결정 대기 |
@@ -34,39 +34,42 @@
                                                       │
         mission_runner ── Semaphore(4) · trace_id 발급 · 대기열 추적(running/waiting)
                                                       │
-        Commander (총괄 판단; 파서 모델은 router가 결정 — standard=sonnet,
-                   파이프라인 신호 시만 opus. 사용자 모델 선택은 실행에만 적용.
-                   캐시 LRU+TTL 30분, 키는 extract_request(맥락 제거) 기준)
-          ├─ fast path: 정보성 질의(도메인 키워드 없을 때) → general 직접, 파서·요약 생략
-          ├─ 단순 작업(1-2개) → 실무 에이전트 직접 오더
-          └─ 복합 작업 → 카테고리 대표(오케스트레이터) 1태스크 위임
-                          → 대표가 작업환경 조사 후 실무 TaskGraph 반환(JSON)
-                          → Commander가 sub-phase로 확장 실행 (graph_updated 이벤트)
+        Commander (총괄)
+          ├─ fast path: router.classify가 ≤60자 정보질의 판정 → general 직접 (파서·요약 생략)
+          └─ 그 외: parser가 mission_router(haiku) 에이전트 spawn → route JSON
+                    ├─ standard → plan의 워커 1~2개 순차 페이즈로 직접 실행
+                    └─ complex  → 오케스트레이터 1태스크 위임 → 대표가 TaskGraph 반환(JSON)
+                                  → Commander가 sub-phase로 확장 (graph_updated 이벤트)
+                    (캐시 LRU+TTL 30분, 키 extract_request(맥락 제거); 파싱 실패→general_orch 폴백)
                                                       │
         emitter → InProcessMessageBus(미션별 인스턴스) → ws_forwarder → WS 클라이언트
                                                       │
         완료: DB 저장(trace/span/parent/started_at) → report 저장 → (옵션) OTel export
 ```
 
-- 분류는 `commander/router.py`가 키워드 기반으로 4도메인(general/dev/invest/wealth) 판정 → 파서 힌트.
-  주입된 프로젝트 메모리/탭 맥락은 `extract_request()`로 제거 후 분류 (마커 `=== 현재 요청 ===`).
+- `commander/router.py`의 규칙 classify는 fast-path 판정만 담당. 그 외 분류·계획은 전부
+  `mission_router` 에이전트(haiku, registry 정의)가 route JSON으로 수행 (parser가 spawn·파싱).
+  주입된 프로젝트 메모리/탭 맥락은 `extract_request()`로 제거 후 처리 (마커 `=== 현재 요청 ===`).
 - 요약: 결과 1개면 LLM 생략(본문 truncate), 멀티는 haiku — save_report.summarize_mission.
 - risk_manager REJECTED 시 strategy→backtester→risk 재실행 1회, critical 실패 시 adaptive replan 1회.
 - 에이전트 간 컨텍스트 자동 전달: `data/context_routes.json` (코드 수정 없이 라우팅 추가).
 
 ---
 
-## 3. 에이전트 22종 (registry: `src/maestro/agents/registry.py`)
+## 3. 에이전트 28종 (registry: `src/maestro/agents/registry.py`, MAESTRO_REDESIGN_v3)
 
-기본 모델: commander·risk_manager=opus / market_data·devops·docs_writer=haiku / 나머지=sonnet.
-effort로 승격: max(+1, opus 상한) · xhigh(+1, fable 허용) · ultracode(+2, sonnet→fable, 턴 3배).
+라우팅: **mission_router**(haiku, 분류 전담)가 모든 비-fast 미션을 standard(워커 직접배정)/
+complex(오케스트레이터 위임)로 판정. fast-path(≤60자 정보질의)는 router.classify가 general 직행.
+기본 모델: mission_router·market_data·devops·docs_writer=haiku / risk_manager=opus / 나머지=sonnet.
+effort 승격: max(+1, opus 상한) · xhigh(+1, fable 허용) · ultracode(+2, sonnet→fable, 턴 3배).
 
 | 카테고리 | 대표(오케스트레이터) | 실무 에이전트 |
 |---|---|---|
-| 일반 general | general_orch | general(범용·fast path 담당), researcher(출처 있는 웹 조사), writer(한국어 문서) |
+| (라우팅) | mission_router | — (분류만, route JSON 반환) |
+| 일반 general | general_orch | general, researcher, writer, **data_analyst**(파일 EDA), **domain_expert**(전 분야 적응형 전문가), **decision_planner**(비교/결정/계획) |
 | 코딩 dev | dev_orch | backend, frontend, database, devops, tester*, code_reviewer*, docs_writer* |
-| 주식 invest | invest_orch | market_data, strategy, backtester, risk_manager(승인 게이트), reporter* |
-| 자산관리 wealth | wealth_orch | portfolio_manager(자산배분·리밸런싱), budget_planner(가계 현금흐름), tax_advisor*(한국 세제 정보+면책) |
+| 주식 invest | invest_orch | market_data, strategy, backtester, risk_manager(승인 게이트), **equity_analyst**(기업 펀더멘털), **technical_analyst**(차트), reporter* |
+| 자산관리 wealth | wealth_orch | portfolio_manager, budget_planner, tax_advisor* (+market_data·reporter 차용) |
 
 (* = critical: false — 실패해도 파이프라인 계속)
 새 에이전트 추가 절차: registry 등록 → `core/claude.py` MODEL_MAP → `data/context_routes.json` →
@@ -84,12 +87,12 @@ core/        protocols.py(계약) bus.py(MessageBus+TOPIC 13) telemetry.py(trace
              news.py(Google News RSS) otel_export.py(OTLP JSON) context.py retry.py
 commander/   commander.py(실행엔진) parser.py(미션→TaskGraph) parser_cache.py(싱글톤 LRU)
              router.py(4도메인 분류) dag.py(sub-phase 빌드) context_bus.py emitter.py save_report.py
-agents/      registry.py(22종 정의) base.py executor.py
+agents/      registry.py(28종 정의) base.py executor.py
 web/         main.py(lifespan: 마이그레이션→봇→스케줄러) mission_runner.py(semaphore·대기열)
              scheduler.py(예약미션+뉴스 30s 폴링) ws.py ws_forwarder.py schemas.py
-web/routes/  missions.py agents.py stats.py usage.py schedules.py news.py _utils.py
+web/routes/  missions.py agents.py stats.py usage.py schedules.py news.py quotes.py system.py _utils.py
 telegram/    bot.py(폴링 봇·2일 맥락 ContextStore·send_notification)
-migrations/  runner.py(idempotent·duplicate-column 내성) + v2~v8 SQL 7개
+migrations/  runner.py(idempotent·duplicate-column 내성) + v2~v9 SQL 8개
 main.py      CLI REPL
 ```
 
@@ -101,12 +104,12 @@ contexts/missions.tsx(탭 상태+mc_last_settings)  api/client.ts(전 API 타입
 App.tsx(네비 7메뉴·테마·밝기·라우트 애니메이션)  styles.css(테마 변수·dx 라이트 오버라이드·모션)
 ```
 
-**기타**: `electron/` main.js(백엔드 스폰·창상태 기억·외부링크 브라우저·open-path IPC)+preload.js+resources(icon),
-`build/` 12개(검증 6: verify_commander/phase5/routes/telegram/v5/v6 · 서비스 3: install_service/start_backend_service/run_hidden.vbs · build.ps1·maestro.spec·make_icon.py), `run.ps1`, `.env`(git 미추적).
+**기타**: UI 진입은 리포 내 `launcher/`(Edge 앱 런처 — launch.ps1/vbs·make_shortcuts.ps1·resources/icon.ico, 런타임 `profile/`는 git 미추적). Electron은 2026-06-12 제거(소스만 `../_archive/electron_backup.zip`). 폴더 열기는 `POST /api/system/open-path`.
+`build/` (검증 6: verify_commander/phase5/routes/telegram/v5/v6 · 서비스 3: install_service/start_backend_service/run_hidden.vbs · make_icon.py), `scripts/`(dev 진단: check_db/check_briefing), `run.ps1`(launcher 위임), `.env`(git 미추적).
 
 ---
 
-## 5. DB (SQLite, 마이그레이션 v2~v8 — runner가 시작 시 자동 적용)
+## 5. DB (SQLite, 마이그레이션 v2~v9 — runner가 시작 시 자동 적용)
 
 | 테이블 | 핵심 컬럼 | 용도 |
 |---|---|---|
@@ -114,6 +117,7 @@ App.tsx(네비 7메뉴·테마·밝기·라우트 애니메이션)  styles.css(�
 | agent_results | mission_id, task_id, agent, cost, duration_ms, **trace_id/span_id/parent_task_id**(v2), **started_at**(v3: 타임라인) | task 단위 결과 |
 | scheduled_missions (v5) | schedule_type(daily/weekly/interval)+schedule_value(JSON), notify_telegram, next_run_at | 예약 미션 |
 | news_watches (v6~v8) | keyword, time, **days**(v7: [0..6] 월=0, 빈=매일), **limit_count**(v8: 1~10), last_items(JSON) | 뉴스 브리핑 |
+| ticker_watches (v9) | symbol(yfinance 형식, UNIQUE), label, created_at | 관심종목 시세 워치 (대시보드 위젯) |
 | schema_migrations | version | idempotent 추적 |
 
 규칙: 새 컬럼은 반드시 `migrations/vN_*.sql`로 (storage.py의 `_DDL`은 **v1 스키마 고정** — 건드리면 신규 DB에서 마이그레이션 충돌).
@@ -126,7 +130,9 @@ App.tsx(네비 7메뉴·테마·밝기·라우트 애니메이션)  styles.css(�
 POST/GET /api/missions · GET /api/missions/{id} · GET /api/missions/{id}/trace
 DELETE /api/missions/{id}/cancel · WS /api/missions/{id}/ws
 GET/POST /api/agents, /api/agents/{name}/run
-GET /api/stats · GET /api/stats/queue(대기열) · GET /api/usage(+account 계정한도)
+GET /api/stats(+agent_stats 7일) · GET /api/stats/queue(대기열) · GET /api/stats/active(실행 중 에이전트)
+GET /api/stats/health(uptime·봇·스케줄러·디스크/RAM) · GET /api/usage(+account 계정한도)
+/api/quotes(관심종목 시세) + POST/DELETE /api/quotes/watches
 /api/schedules CRUD + POST /{id}/run
 /api/news/watches CRUD + POST /{id}/fetch + GET /api/news/preview?q=
 ```

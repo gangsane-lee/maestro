@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time as _time
+import traceback
 from pathlib import Path
 from typing import Annotated
 
@@ -136,8 +137,7 @@ async def _run_mission_bg(
         except Exception:
             pass
     except Exception as exc:
-        import traceback as _tb
-        logger.error("mission_bg_error", error=str(exc), error_type=type(exc).__name__, traceback=_tb.format_exc())
+        logger.error("mission_bg_error", error=str(exc), error_type=type(exc).__name__, traceback=traceback.format_exc())
         await emit_fallback({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         try:
             if db_id is not None:

@@ -6,7 +6,7 @@ Claude Code CLI가 저장한 OAuth 자격증명(`~/.claude/.credentials.json`)�
 
 설계:
 - 토큰은 읽기만 하고 어디에도 기록·전달하지 않는다 (Authorization 헤더 제외).
-- 60초 모듈 캐시 — 위젯·페이지가 동시에 조회해도 외부 호출은 분당 1회.
+- 90초 모듈 캐시(_CACHE_TTL_SEC) — 위젯·페이지가 동시에 조회해도 외부 호출 최소화.
 - 모든 실패는 {"available": False, "reason": ...}로 강등 — 로컬 비용 집계는 항상 동작.
 """
 
@@ -24,10 +24,22 @@ logger = structlog.get_logger()
 
 _CREDENTIALS_PATH = Path.home() / ".claude" / ".credentials.json"
 _USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
-_CACHE_TTL_SEC = 60.0
+_CACHE_TTL_SEC = 90.0
+_429_COOLDOWN_MIN_SEC = 180.0   # 429 시 최소 쿨다운 — Retry-After가 더 크면 그 값
 
-# (timestamp, payload) — 60초 캐시. 실패 응답도 캐시해 연타 호출 방지.
+# (timestamp, payload) — 캐시. 실패 응답도 캐시해 연타 호출 방지.
 _cache: tuple[float, dict[str, Any]] | None = None
+# 마지막 성공 페이로드 — 일시 실패(429 등) 동안 수치를 유지(stale)하기 위함
+_last_good: dict[str, Any] | None = None
+# 429 쿨다운 종료 시각 — 이 전까지 업스트림 호출 금지
+_cooldown_until: float = 0.0
+
+
+def _stale_or_fail(reason: str) -> dict[str, Any]:
+    """마지막 성공값이 있으면 stale 표시로 유지, 없으면 실패 응답."""
+    if _last_good:
+        return {**_last_good, "stale": True, "stale_reason": reason}
+    return {"available": False, "reason": reason}
 
 
 def _load_oauth() -> dict[str, Any] | None:
@@ -66,7 +78,7 @@ def _window(raw: Any) -> dict[str, Any] | None:
 
 
 async def fetch_account_usage() -> dict[str, Any]:
-    """계정 사용량 한도 조회 (60초 캐시).
+    """계정 사용량 한도 조회 (90초 캐시).
 
     반환 형식::
 
@@ -81,6 +93,13 @@ async def fetch_account_usage() -> dict[str, Any]:
     now = time.time()
     if _cache and now - _cache[0] < _CACHE_TTL_SEC:
         return _cache[1]
+
+    if now < _cooldown_until:
+        # 429 쿨다운 중 — 업스트림을 건드리지 않고 마지막 성공값 유지
+        wait_min = int((_cooldown_until - now) // 60) + 1
+        result = _stale_or_fail(f"요청 한도 초과 — 약 {wait_min}분 후 자동 재시도")
+        _cache = (now, result)
+        return result
 
     result = await _fetch_uncached()
     _cache = (now, result)
@@ -108,22 +127,33 @@ async def _fetch_uncached() -> dict[str, Any]:
         "anthropic-beta": "oauth-2025-04-20",
         "anthropic-version": "2023-06-01",
     }
+    global _last_good, _cooldown_until
     try:
         timeout = aiohttp.ClientTimeout(total=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(_USAGE_URL, headers=headers) as resp:
+                if resp.status == 429:
+                    # 호출 한도 — Retry-After 존중하며 쿨다운, 마지막 성공값 유지
+                    retry_after = 0.0
+                    try:
+                        retry_after = float(resp.headers.get("Retry-After", "0"))
+                    except ValueError:
+                        pass
+                    _cooldown_until = time.time() + max(_429_COOLDOWN_MIN_SEC, retry_after)
+                    logger.warning(
+                        "claude_usage_rate_limited",
+                        cooldown_sec=int(_cooldown_until - time.time()),
+                    )
+                    return _stale_or_fail("사용량 API 호출 한도 — 잠시 후 자동 재시도")
                 if resp.status != 200:
                     logger.warning("claude_usage_http_error", status=resp.status)
-                    return {
-                        "available": False,
-                        "reason": f"사용량 조회 실패 (HTTP {resp.status})",
-                    }
+                    return _stale_or_fail(f"사용량 조회 실패 (HTTP {resp.status})")
                 data = await resp.json()
     except Exception as exc:
         logger.warning("claude_usage_fetch_failed", error=str(exc)[:200])
-        return {"available": False, "reason": "네트워크 오류 — 잠시 후 다시 시도하세요."}
+        return _stale_or_fail("네트워크 오류 — 잠시 후 다시 시도하세요.")
 
-    return {
+    result = {
         "available": True,
         "plan": _plan_from_tier(oauth.get("rateLimitTier")),
         "session": _window(data.get("five_hour")),
@@ -132,6 +162,8 @@ async def _fetch_uncached() -> dict[str, Any]:
         "weekly_opus": _window(data.get("seven_day_opus")),
         "fetched_at": time.time(),
     }
+    _last_good = result
+    return result
 
 
 __all__ = ["fetch_account_usage"]

@@ -2,13 +2,13 @@
 
 > 이 파일은 모든 Agent Team 팀원이 공유하는 가이드다. 프로젝트 루트에 두고 모든 작업의 1차 참조 문서로 사용한다.
 > **현재 시스템 전체 구조는 [`SYSTEM_OVERVIEW.md`](./SYSTEM_OVERVIEW.md)를 먼저 읽을 것** — 아키텍처·파일 인벤토리·에이전트 22종·DB·API·함정 모음이 한 파일에 정리돼 있다.
-> 변경 이력은 [`PHASE_HISTORY.md`](./PHASE_HISTORY.md). (ARCHITECTURE*.md는 v1 시절 문서 — 역사 참고용.)
+> 변경 이력은 [`PHASE_HISTORY.md`](./PHASE_HISTORY.md). (구 `docs/archive/ARCHITECTURE*.md`는 v1 시절 문서 — 역사 참고용.)
 
 ---
 
 ## 프로젝트 개요
 
-**MAESTRO** (Multi-Agent Execution, Synthesis & Task Routing Orchestrator — 구 명칭 AgentTower, 2026-06-11 리브랜딩)는 자연어 미션을 LLM 에이전트 15종(DEV 8 + INVEST 5 + 오케스트레이터 2)으로 자동 분해·실행하는 데스크톱 앱이다. FastAPI 백엔드 + React/Vite 프론트엔드 + Electron wrapper + SQLite 로컬 저장. 현재 **commander.py 627줄 SPOF · 에이전트 직접 호출 · 단일 미션 동시성 · trace 부재**의 4대 약점을 가진 v1 구조를 **MessageBus + AgentProtocol + Telemetry + 동시 미션** v2로 재구성 중이다.
+**MAESTRO** (Multi-Agent Execution, Synthesis & Task Routing Orchestrator — 구 명칭 AgentTower, 2026-06-11 리브랜딩)는 자연어 미션을 LLM 에이전트 28종(라우터 1 + 오케스트레이터 4 + 워커 23, v3 재설계 2026-06-13)으로 자동 분해·실행하는 웹앱이다. FastAPI 백엔드 + React/Vite 프론트엔드 + SQLite 로컬 저장. UI는 Edge 앱 모드 런처(`launcher/`)로 진입하며 Electron wrapper는 2026-06-12 제거됨(`../_archive/electron_backup.zip` 보존). v1의 4대 약점(commander SPOF · 에이전트 직접 호출 · 단일 미션 동시성 · trace 부재)은 **MessageBus + AgentProtocol + Telemetry + 동시 미션** v2 재구성(Phase 1~5)으로 해소 완료.
 
 목표 아키텍처는 ARCHITECTURE_TO_BE.md 참고. 마이그레이션은 5개 Phase로 진행하며 각 Phase는 독립적으로 롤백 가능해야 한다.
 
@@ -20,7 +20,7 @@
 2. **단방향 의존성**: `routes → mission_runner → commander/* → core/* → agents/registry`. 역방향 import 금지.
 3. **에이전트 간 직접 호출 금지**: 모든 에이전트 협업은 `MessageBus` 또는 `ContextBus`(데이터 전달) 경유.
 4. **모든 에이전트는 `AgentProtocol`을 구현**한다 (`core/protocols.py`). 새 LLM 어댑터는 protocol 충족만 하면 됨.
-5. **외부 의존성(LLM, 시장 데이터)은 어댑터 계층 뒤로 격리**: `core/claude.py`, `tools/market_tools.py`. 비즈니스 로직에서 직접 SDK 호출 금지.
+5. **외부 의존성(LLM, 시장 데이터)은 어댑터 계층 뒤로 격리**: `core/claude.py`, `core/quotes.py`, `core/news.py`. 비즈니스 로직에서 직접 SDK 호출 금지. (구 `tools/` 패키지는 실행 경로 미연결 죽은 코드로 2026-06-12 제거 — `tools_backup.zip`)
 6. **에이전트 추가 시 commander 코드 수정 없어야 함**: `agents/registry.py`와 `commander/context_bus.py`의 데이터 룰만 수정.
 
 ---
@@ -38,8 +38,8 @@
 | **Storage / Migration** | `core/storage.py`, `migrations/*.sql`, `migrations/runner.py` |
 | **Agent Registry** | `agents/registry.py` |
 | **Frontend** | `frontend/src/**` (UI 전체) |
-| **Electron Wrapper** | `electron/**` |
-| **테스트** | `tests/**` |
+| **실행/배포** | `build/**`, `launcher/**` (Edge 런처 — Electron은 2026-06-12 제거) |
+| **검증 스크립트** | `build/verify_*.py` (별도 `tests/` 디렉터리 없음) |
 
 - 공유 계약 파일(`protocols.py`, schemas, topic 상수)은 **타입 추가 또는 새 토픽 추가 시에만** 수정. 기존 시그니처 변경은 PR 전 broadcast.
 - 경계가 모호하면 작업 시작 전 Lead에게 확인 (덮어쓰기 충돌 방지).
@@ -111,9 +111,8 @@
 
 ## 트러블슈팅 빠른 참조 (실제 사례)
 
-- **8000 포트 점유한 옛 백엔드에 새 코드가 반영 안 됨** → 작업관리자 또는 PowerShell로 `maestro-web` python 프로세스 종료 후 재기동. Electron의 preCheck는 살아있는 프로세스가 있으면 자동으로 거기 붙음 ([electron/main.js:96](electron/main.js#L96)).
-- **`UnicodeEncodeError: 'cp949'`** → Windows 한국어 로케일에서 stdout이 cp949. 진입점에서 UTF-8 reconfigure + Electron이 `PYTHONUTF8=1` 환경변수 주입 ([electron/main.js:46-47](electron/main.js#L46)).
-- **Electron이 Node 모드로 실행 (`app is undefined`)** → 부모 셸의 `ELECTRON_RUN_AS_NODE` 환경변수 누수. `Remove-Item Env:\ELECTRON_RUN_AS_NODE` 후 재실행.
+- **8000 포트 점유한 옛 백엔드에 새 코드가 반영 안 됨** → 작업관리자 또는 PowerShell로 `maestro-web` python 프로세스 종료 후 재기동 (`build/start_backend_service.ps1`이 멱등 재기동; 작업 스케줄러 워치독이 5분 내 자동 복구).
+- **`UnicodeEncodeError: 'cp949'`** → Windows 한국어 로케일에서 stdout이 cp949. 진입점에서 UTF-8 reconfigure 적용됨 ([web/main.py](src/maestro/web/main.py)).
 - **parser가 schema 안 맞는 응답** → `parser.py`의 isinstance 4단계 검증으로 `_fallback_graph(mission)` 우회. 폴백 발생 시 `parse_schema_*` 경고 로그.
 
 자세한 내용은 [ARCHITECTURE.md §13 트러블슈팅](./ARCHITECTURE.md#13-%ED%8A%B8%EB%9F%AC%EB%B8%94%EC%8A%88%ED%8C%85-%EC%8B%A4%EC%A0%9C-%EA%B2%AA%EC%9D%80-%EC%82%AC%EB%A1%80) 참고.

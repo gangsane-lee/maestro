@@ -61,27 +61,36 @@ _EFFORT_MULTIPLIER: dict[str, float] = {
 # ── 모델 라우팅 테이블 ────────────────────────────────────────────────────────
 
 MODEL_MAP: dict[str, str] = {
-    # Tier 1 + 고판단 에이전트 → opus
+    # 분류/게이트 — opus (commander는 파서 호환 별칭, risk_manager는 승인 게이트)
     "commander":    "claude-opus-4-7",
     "risk_manager": "claude-opus-4-7",
-    # 카테고리 대표 오케스트레이터 → sonnet (도메인 이해 + 계획 수립)
+    # 라우터 — 기계적 분류라 haiku로 충분, 지연 최소화
+    "mission_router": "claude-haiku-4-5-20251001",
+    # 카테고리 대표 오케스트레이터 → sonnet
     "general_orch": "claude-sonnet-4-6",
     "dev_orch":     "claude-sonnet-4-6",
     "invest_orch":  "claude-sonnet-4-6",
     "wealth_orch":  "claude-sonnet-4-6",
-    # Tier 2 + 코드 작성 에이전트 → sonnet
+    # general 도메인 워커 → sonnet (data_analyst·domain_expert·decision_planner 신규)
     "general":      "claude-sonnet-4-6",
+    "researcher":   "claude-sonnet-4-6",
+    "writer":       "claude-sonnet-4-6",
+    "data_analyst":     "claude-sonnet-4-6",
+    "domain_expert":    "claude-sonnet-4-6",
+    "decision_planner": "claude-sonnet-4-6",
+    # dev 워커 → sonnet (devops·docs_writer만 haiku)
     "frontend":     "claude-sonnet-4-6",
     "backend":      "claude-sonnet-4-6",
     "database":     "claude-sonnet-4-6",
     "tester":       "claude-sonnet-4-6",
+    "code_reviewer": "claude-sonnet-4-6",
+    # invest 워커 → sonnet (equity_analyst·technical_analyst 신규, market_data만 haiku)
     "strategy":     "claude-sonnet-4-6",
     "backtester":   "claude-sonnet-4-6",
     "reporter":     "claude-sonnet-4-6",
-    "code_reviewer": "claude-sonnet-4-6",
-    # 일반·자산관리 실무 → sonnet
-    "researcher":   "claude-sonnet-4-6",
-    "writer":       "claude-sonnet-4-6",
+    "equity_analyst":    "claude-sonnet-4-6",
+    "technical_analyst": "claude-sonnet-4-6",
+    # wealth 워커 → sonnet
     "portfolio_manager": "claude-sonnet-4-6",
     "budget_planner":    "claude-sonnet-4-6",
     "tax_advisor":  "claude-sonnet-4-6",
@@ -162,20 +171,32 @@ class ClaudeClient:
 
         clean_env = _get_clean_env()
 
-        # 모든 에이전트에 공통: 도구 사용 원칙 (웹 조사 직행·차트 한글 폰트 포함)
+        # 모든 에이전트 공통 전역 프리앰블 v2.1 (MAESTRO_REDESIGN_v3 §7.2.5)
         _TOOL_PREAMBLE = (
-            "You have FULL access to Bash, file read/write, WebSearch/WebFetch and all "
-            "system tools — use them freely without asking for permission.\n"
-            "NEVER say you lack access to real-time info (time, date, files, network). "
-            "Always use a tool to get accurate information instead of guessing.\n"
-            "WEB RESEARCH: for current/real-time facts (시세, 시가총액, 매출, 뉴스, 최신 동향), "
-            "use the WebSearch / WebFetch tools DIRECTLY as your FIRST step — do NOT use "
-            "PowerShell/curl for web research, and do NOT spend turns probing the system first.\n"
-            "CHARTS: when a chart is requested, write a matplotlib script and run it with Bash. "
-            "Set `plt.rcParams['font.family'] = 'Malgun Gothic'` and "
-            "`plt.rcParams['axes.unicode_minus'] = False` so Korean labels render, "
-            "use `plt.savefig(...)` (never plt.show()), save PNGs into the working directory, "
-            "and report the absolute file path(s) in your answer.\n\n"
+            "You have FULL access to Bash, file read/write, WebSearch/WebFetch and all\n"
+            "system tools — use them freely without asking for permission.\n\n"
+            "NON-INTERACTIVE: you run unattended inside a pipeline. NEVER ask the user a\n"
+            "question, request confirmation, or stop to wait for input. If information is\n"
+            "missing, state your assumption explicitly (\"가정: ...\") and proceed.\n\n"
+            "NEVER say you lack access to real-time info (time, date, files, network).\n"
+            "DATE: before putting any date into a filename or report, get the real date via\n"
+            "Bash: python -c \"from datetime import datetime; print(datetime.now().strftime('%Y%m%d'))\"\n\n"
+            "WEB RESEARCH: for current/real-time facts (시세, 시가총액, 매출, 뉴스, 최신 동향),\n"
+            "use WebSearch / WebFetch DIRECTLY as your FIRST step — do NOT use\n"
+            "PowerShell/curl for web research, and do NOT spend turns probing the system first.\n\n"
+            "FILES FROM PRIOR TASKS: if a path mentioned in Prior Results does not exist,\n"
+            "search before declaring failure — Glob the filename pattern and `ls` the\n"
+            "standard directories (data/, workspace/) — upstream agents occasionally\n"
+            "misreport paths.\n\n"
+            "CHARTS: write a matplotlib script and run it with Bash.\n"
+            "Set plt.rcParams['font.family'] = 'Malgun Gothic' and\n"
+            "plt.rcParams['axes.unicode_minus'] = False so Korean labels render,\n"
+            "use plt.savefig(...) (never plt.show()), and report absolute PNG paths.\n\n"
+            "OUTPUT CONTRACT: your response MUST end with exactly ONE ```json block — your\n"
+            "structured output. It must be the LAST thing in the response, valid strict\n"
+            "JSON (no comments, no trailing commas), and no other ```json fence may appear\n"
+            "after it. If you show JSON earlier, use a plain ``` fence.\n\n"
+            "FINAL ANSWER: written in Korean. Always report file outputs as absolute paths.\n\n"
         )
         options = ClaudeAgentOptions(
             model=model,

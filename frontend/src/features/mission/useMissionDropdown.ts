@@ -1,8 +1,12 @@
 import { useCallback, useState } from 'react'
 
+// 실무 에이전트 23종 (registry 28종 중 mission_router·오케스트레이터 4종 제외 — @힌트용)
 export const AGENT_NAMES = [
-  'frontend', 'backend', 'database', 'devops', 'tester',
+  'general', 'researcher', 'writer', 'data_analyst', 'domain_expert', 'decision_planner',
+  'frontend', 'backend', 'database', 'devops', 'tester', 'code_reviewer', 'docs_writer',
   'market_data', 'strategy', 'backtester', 'risk_manager', 'reporter',
+  'equity_analyst', 'technical_analyst',
+  'portfolio_manager', 'budget_planner', 'tax_advisor',
 ]
 
 export interface SlashCommand {
@@ -13,9 +17,12 @@ export interface SlashCommand {
 export const SLASH_COMMANDS: SlashCommand[] = [
   { cmd: '/clear',           desc: '로그 및 파이프라인 초기화' },
   { cmd: '/cancel',          desc: '현재 미션 취소' },
+  { cmd: '/effort:ultracode', desc: 'Effort를 Ultracode로 설정' },
+  { cmd: '/effort:xhigh',    desc: 'Effort를 X-High로 설정' },
   { cmd: '/effort:max',      desc: 'Effort를 Max로 설정' },
   { cmd: '/effort:thorough', desc: 'Effort를 Thorough로 설정' },
   { cmd: '/effort:balanced', desc: 'Effort를 Balanced로 설정' },
+  { cmd: '/model:fable',     desc: 'Claude Fable 5 선택' },
   { cmd: '/model:opus',      desc: 'Claude Opus 4.7 선택' },
   { cmd: '/model:sonnet',    desc: 'Claude Sonnet 4.6 선택' },
   { cmd: '/model:haiku',     desc: 'Claude Haiku 4.5 선택' },

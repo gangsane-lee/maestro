@@ -17,10 +17,12 @@ from maestro.migrations.runner import run_pending
 
 
 def test_registry() -> None:
-    assert len(AGENT_REGISTRY) == 22, f"에이전트 수 {len(AGENT_REGISTRY)} != 22"
+    assert len(AGENT_REGISTRY) == 28, f"에이전트 수 {len(AGENT_REGISTRY)} != 28"
+    # is_orchestrator = mission_router + 4 도메인 대표
     orchs = {n for n, c in AGENT_REGISTRY.items() if c.is_orchestrator}
-    assert orchs == {"general_orch", "dev_orch", "invest_orch", "wealth_orch"}, orchs
-    assert orchs == set(ORCHESTRATORS)
+    assert orchs == {"mission_router", "general_orch", "dev_orch", "invest_orch", "wealth_orch"}, orchs
+    # 엔진의 task_graph 확장 대상(ORCHESTRATORS)은 mission_router 제외 4종
+    assert set(ORCHESTRATORS) == {"general_orch", "dev_orch", "invest_orch", "wealth_orch"}
     # 모든 에이전트가 MODEL_MAP에 존재
     missing_model = [n for n in AGENT_REGISTRY if n not in MODEL_MAP]
     assert not missing_model, f"MODEL_MAP 누락: {missing_model}"
@@ -70,7 +72,13 @@ async def test_news_live() -> None:
     assert len(items) >= 5, f"뉴스 수집 부족: {len(items)}건"
     assert all(i["title"] and i["link"].startswith("http") for i in items)
     text = format_briefing_text("삼성전자", items)
-    assert "TOP" in text and items[0]["title"][:20] in text
+    import html as _html
+    # 브리핑은 HTML 포맷 — 제목은 escape되어 들어가고 링크는 LINK 앵커
+    assert "TOP" in text and _html.escape(items[0]["title"])[:20] in text
+    assert ">LINK</a>" in text
+    # 48시간 필터 — published_ts가 전부 cutoff 이후
+    import time as _t
+    assert all(i["published_ts"] >= _t.time() - 48 * 3600 for i in items)
     print(f"  Google News 실수집 ({len(items)}건) + 브리핑 포맷: OK")
     print(f"    예시: {items[0]['title'][:60]}")
 

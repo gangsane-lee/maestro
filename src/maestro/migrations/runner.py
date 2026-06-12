@@ -1,7 +1,7 @@
 """DB 마이그레이션 러너 — idempotent.
 
-Phase 1: 작성만, 호출되지 않음.
-Phase 3에서 storage.initialize() 직후 자동 실행하도록 연결 예정.
+web/main.py lifespan과 main.py(CLI) 양쪽에서 storage.initialize() 직후
+run_pending()을 호출한다 — 어느 진입점이든 스키마 최신 보장.
 
 특징:
 - `schema_migrations(version INTEGER PRIMARY KEY, applied_at REAL)` 테이블로 버전 추적

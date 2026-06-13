@@ -209,8 +209,10 @@ export default function Agents() {
         height={360}
         dragEnabled
         showCloseButton
-      >
-        {selected && (
+        contentRender={() => {
+          // DevExtreme Popup은 children 직접 전달 시 렌더되지 않음 → contentRender 사용
+          if (!selected) return <div />
+          return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 8 }}>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <span className={`badge ${selected.domain}`}>{selected.domain}</span>
@@ -237,8 +239,9 @@ export default function Agents() {
               />
             )}
           </div>
-        )}
-      </Popup>
+          )
+        }}
+      />
 
       <Popup
         visible={!!runTarget}
@@ -248,34 +251,35 @@ export default function Agents() {
         height={480}
         dragEnabled
         showCloseButton
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 8 }}>
-          <TextArea
-            value={task}
-            onValueChange={setTask}
-            height={100}
-            placeholder="에이전트에게 전달할 작업 내용을 입력하세요"
-            disabled={running}
-          />
-          <Button
-            text={running ? '실행 중...' : '실행'}
-            type="default"
-            stylingMode="contained"
-            icon="play"
-            disabled={running || !task.trim()}
-            onClick={handleRun}
-          />
-          {running && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <LoadIndicator height={24} width={24} />
-              <span style={{ fontSize: 13, color: 'var(--txt-muted)' }}>에이전트 실행 중...</span>
-            </div>
-          )}
-          {result && (
-            <div className="summary-box" style={{ maxHeight: 260 }}>{result}</div>
-          )}
-        </div>
-      </Popup>
+        contentRender={() => (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 8 }}>
+            <TextArea
+              value={task}
+              onValueChange={setTask}
+              height={100}
+              placeholder="에이전트에게 전달할 작업 내용을 입력하세요"
+              disabled={running}
+            />
+            <Button
+              text={running ? '실행 중...' : '실행'}
+              type="default"
+              stylingMode="contained"
+              icon="play"
+              disabled={running || !task.trim()}
+              onClick={handleRun}
+            />
+            {running && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <LoadIndicator height={24} width={24} />
+                <span style={{ fontSize: 13, color: 'var(--txt-muted)' }}>에이전트 실행 중...</span>
+              </div>
+            )}
+            {result && (
+              <div className="summary-box" style={{ maxHeight: 260 }}>{result}</div>
+            )}
+          </div>
+        )}
+      />
     </div>
   )
 }

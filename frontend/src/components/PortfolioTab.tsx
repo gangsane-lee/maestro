@@ -127,6 +127,7 @@ interface HoldingsTableProps {
   editId: number | null
   editQty: string
   editAvg: string
+  usdKrw: number  // 미국장 평가손익 원화 환산용 (0이면 환산 생략)
   onEditQty: (v: string) => void
   onEditAvg: (v: string) => void
   onStartEdit: (h: Holding) => void
@@ -234,7 +235,12 @@ function HoldingsTable(p: HoldingsTableProps) {
                 )}
                 <td style={{ ...TD_STYLE, color: 'var(--txt)' }}>{fmtPrice(h.current_price, h.market)}</td>
                 <td style={{ ...TD_STYLE, color: pnlCol, fontWeight: 600 }}>
-                  {h.eval_pnl >= 0 ? '+' : ''}{fmtAmount(h.eval_pnl, h.market)}
+                  <div>{h.eval_pnl >= 0 ? '+' : ''}{fmtAmount(h.eval_pnl, h.market)}</div>
+                  {h.market === 'US' && p.usdKrw > 0 && (
+                    <div style={{ fontSize: 10, color: 'var(--txt-muted)', fontWeight: 500, marginTop: 2 }}>
+                      ({h.eval_pnl >= 0 ? '+' : ''}{fmtKRW(h.eval_pnl * p.usdKrw)})
+                    </div>
+                  )}
                 </td>
                 <td style={{ ...TD_STYLE, color: pnlCol, fontWeight: 700 }}>{fmtPct(h.pnl_rate)}</td>
                 <td style={TD_STYLE}>
@@ -671,6 +677,7 @@ export default function PortfolioTab({ onLock }: { onLock?: () => void } = {}) {
                   editId={editId}
                   editQty={editQty}
                   editAvg={editAvg}
+                  usdKrw={balance.usd_krw ?? 0}
                   onEditQty={setEditQty}
                   onEditAvg={setEditAvg}
                   onStartEdit={startEdit}
@@ -921,34 +928,42 @@ function FearGreedGauge({ data }: { data: MarketSentiment | null }) {
   }
   const score = data.score
   // 0(극공포 빨강) → 100(극탐욕 초록) 그라데이션 호
-  const angle = -90 + (score / 100) * 180 // 반원 게이지 바늘 각도
   const color = score < 25 ? '#ef4444' : score < 45 ? '#fb923c' : score < 55 ? '#fbbf24' : score < 75 ? '#84cc16' : '#22c55e'
-  const W = 240, H = 130, cx = W / 2, cy = H - 10, r = 100
+  // 게이지 확대(240→300). 점수/라벨은 SVG 바깥(아래) HTML로 분리 — 바늘과 겹침 방지
+  const W = 300, H = 172, cx = W / 2, cy = H - 14, r = 132
+  const needleLen = r - 30
+  const needleAngle = ((180 + (score / 100) * 180) * Math.PI) / 180
   const arc = (a0: number, a1: number, col: string) => {
     const p = (a: number) => [cx + r * Math.cos((a * Math.PI) / 180), cy + r * Math.sin((a * Math.PI) / 180)]
     const [x0, y0] = p(a0), [x1, y1] = p(a1)
-    return <path d={`M ${x0} ${y0} A ${r} ${r} 0 0 1 ${x1} ${y1}`} fill="none" stroke={col} strokeWidth="14" strokeLinecap="round" />
+    return <path d={`M ${x0} ${y0} A ${r} ${r} 0 0 1 ${x1} ${y1}`} fill="none" stroke={col} strokeWidth="18" strokeLinecap="round" />
   }
   return (
     <section className="section-card" style={{ marginBottom: 0 }}>
       <h3>😱 시장 심리 (CNN Fear &amp; Greed)</h3>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 20, flexWrap: 'wrap' }}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
-          {/* 5구간 색 호 (180도 반원, 왼쪽=공포 오른쪽=탐욕) */}
-          {arc(180, 216, '#ef4444')}
-          {arc(216, 252, '#fb923c')}
-          {arc(252, 288, '#fbbf24')}
-          {arc(288, 324, '#84cc16')}
-          {arc(324, 360, '#22c55e')}
-          {/* 바늘 */}
-          <line x1={cx} y1={cy} x2={cx + (r - 22) * Math.cos(((180 + (score / 100) * 180) * Math.PI) / 180)}
-            y2={cy + (r - 22) * Math.sin(((180 + (score / 100) * 180) * Math.PI) / 180)}
-            stroke={color} strokeWidth="3" strokeLinecap="round" />
-          <circle cx={cx} cy={cy} r="6" fill={color} />
-          <text x={cx} y={cy - 28} textAnchor="middle" fontSize="30" fontWeight="700" fill={color}>{Math.round(score)}</text>
-          <text x={cx} y={cy - 10} textAnchor="middle" fontSize="12" fill="var(--txt-muted)">{data.label}</text>
-          {void angle}
-        </svg>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 28, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+          <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
+            {/* 5구간 색 호 (180도 반원, 왼쪽=공포 오른쪽=탐욕) */}
+            {arc(180, 216, '#ef4444')}
+            {arc(216, 252, '#fb923c')}
+            {arc(252, 288, '#fbbf24')}
+            {arc(288, 324, '#84cc16')}
+            {arc(324, 360, '#22c55e')}
+            {/* 바늘 */}
+            <line x1={cx} y1={cy} x2={cx + needleLen * Math.cos(needleAngle)} y2={cy + needleLen * Math.sin(needleAngle)}
+              stroke={color} strokeWidth="4" strokeLinecap="round" />
+            <circle cx={cx} cy={cy} r="8" fill={color} />
+            {/* 양끝 라벨 */}
+            <text x={cx - r + 4} y={cy + 4} textAnchor="start" fontSize="11" fill="var(--txt-muted)">공포</text>
+            <text x={cx + r - 4} y={cy + 4} textAnchor="end" fontSize="11" fill="var(--txt-muted)">탐욕</text>
+          </svg>
+          {/* 점수·라벨 — SVG 아래(바늘 영역 밖)에 크게 표시 */}
+          <div style={{ marginTop: -6, textAlign: 'center' }}>
+            <div style={{ fontSize: 40, fontWeight: 800, lineHeight: 1, color }}>{Math.round(score)}</div>
+            <div style={{ fontSize: 15, fontWeight: 700, color, marginTop: 4 }}>{data.label}</div>
+          </div>
+        </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12, color: 'var(--txt-muted)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}><span>어제</span><b style={{ color: 'var(--txt)' }}>{data.prev_close != null ? Math.round(data.prev_close) : '—'}</b></div>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16 }}><span>1주 전</span><b style={{ color: 'var(--txt)' }}>{data.prev_week != null ? Math.round(data.prev_week) : '—'}</b></div>

@@ -1,4 +1,4 @@
-"""MissionParser: 자연어 임무 → TaskGraph (claude-opus-4-7 + extended thinking)."""
+"""MissionParser: 자연어 임무 → TaskGraph (mission_router=claude-opus-4-8)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 import structlog
 
 from ..agents.registry import AGENT_REGISTRY
+from ..core.agent_disable import is_disabled
 from ..core.claude import ClaudeClient
 from ..core.models import Task, TaskGraph
 from .context_bus import ORCHESTRATORS as _ORCHESTRATORS
@@ -25,11 +26,25 @@ def _extract_json(text: str) -> str | None:
     start = text.find("{")
     if start == -1:
         return None
+    # 문자열 리터럴 내부의 { } 는 세지 않는다 (값에 중괄호가 있어도 깨지지 않도록).
     depth = 0
+    in_str = False
+    escape = False
     for i in range(start, len(text)):
-        if text[i] == "{":
+        c = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c == "{":
             depth += 1
-        elif text[i] == "}":
+        elif c == "}":
             depth -= 1
             if depth == 0:
                 return text[start : i + 1]
@@ -86,6 +101,10 @@ class MissionParser:
             if agent_name not in valid:
                 logger.warning("route_invalid_agent", agent=agent_name)
                 agent_name = "general"
+            elif is_disabled(agent_name):
+                # ADMIN에서 비활성화된 워커 → general 폴백 (백엔드 강제)
+                logger.warning("route_disabled_agent", agent=agent_name, fallback="general")
+                agent_name = "general"
             # 단일 task plan은 무조건 critical: true (v3 §7.5-④)
             critical = True if len(plan) == 1 else bool(t.get("critical", True))
             phases.append([Task(
@@ -123,8 +142,8 @@ class MissionParser:
             cache_id=id(self._cache),
         )
 
-        # mission_router 에이전트(haiku)에게 분류 위임 — route JSON 반환.
-        # model_override는 실행 에이전트에만 적용되고 라우터는 항상 haiku(MODEL_MAP).
+        # mission_router 에이전트에게 분류 위임 — route JSON 반환.
+        # model_override는 실행 에이전트에만 적용되고 라우터는 MODEL_MAP 고정 모델 사용.
         raw, _ = await self._client.run_agent(
             agent_name="mission_router",
             system_prompt=AGENT_REGISTRY["mission_router"].system_prompt,

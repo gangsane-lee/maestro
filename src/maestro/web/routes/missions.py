@@ -27,6 +27,8 @@ from ..mission_runner import (
     insert_draft_if_possible,
     issue_mission_id,
     new_trace_id,
+    search_cap,
+    search_load,
     spawn_mission,
 )
 from ..ws import cancel_task, cleanup, create_queue, get_queue, manager
@@ -57,6 +59,8 @@ async def _run_mission_bg(
     run_options: RunOptions | None = None,
     db_id: int | None = None,
     trace_id: str | None = None,
+    source: str = "web",
+    display_mission: str = "",
 ) -> None:
     assert _client and _storage
 
@@ -92,6 +96,15 @@ async def _run_mission_bg(
             }
             for r in result.results
         ]
+
+        if source == "telegram":
+            try:
+                status = "✅ 완료" if result.success else "❌ 실패"
+                await _storage.notify(
+                    "chat", f"채팅 미션 {status}",
+                    (display_mission or mission)[:140], ref=f"mission:{db_id or ''}")
+            except Exception as exc:
+                logger.debug("chat_notify_failed", error=str(exc)[:120])
 
         if db_id is not None:
             await _storage.complete_mission(
@@ -134,8 +147,8 @@ async def _run_mission_bg(
                     mission=mission, started_at=started_at, ended_at=_time.time(),
                     success=False, total_cost=0.0, summary="취소됨", results=[],
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("mission_cancel_persist_failed", error=str(exc)[:200])
     except Exception as exc:
         logger.error("mission_bg_error", error=str(exc), error_type=type(exc).__name__, traceback=traceback.format_exc())
         await emit_fallback({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
@@ -150,13 +163,13 @@ async def _run_mission_bg(
                     mission=mission, started_at=started_at, ended_at=_time.time(),
                     success=False, total_cost=0.0, summary=f"오류: {exc}", results=[],
                 )
-        except Exception:
-            pass
+        except Exception as persist_exc:
+            logger.warning("mission_error_persist_failed", error=str(persist_exc)[:200])
     finally:
         try:
             unsubscribe()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("mission_unsubscribe_failed", error=str(exc)[:120])
         cleanup(mission_id)
 
 
@@ -164,6 +177,15 @@ async def _run_mission_bg(
 async def start_mission(req: MissionRequest) -> MissionStartResponse:
     assert _client and _storage
     started_at = _time.time()
+
+    # 웹 채팅 검색은 채팅+메모리북 합산 동시성 제한 — 초과 시 차단(불가 알림).
+    # 텔레그램·예약은 비동기 큐라 차단하지 않고 대기 처리한다.
+    if req.source == "web":
+        cap = search_cap()
+        if search_load() >= cap:
+            raise HTTPException(
+                status_code=429,
+                detail=f"검색 용량 초과 — 채팅·메모리북 분석을 합쳐 최대 {cap}개까지 동시에 가능합니다. 진행 중인 작업이 끝나면 다시 시도하세요.")
 
     # mission_id + trace_id 발급
     mission_id = issue_mission_id()
@@ -174,7 +196,9 @@ async def start_mission(req: MissionRequest) -> MissionStartResponse:
     # 미션 시작 즉시 DB에 draft 삽입 (실패해도 진행) — Phase 3: trace_id, v4: source, v5: working_dir
     db_id = await insert_draft_if_possible(
         _storage,
-        mission=req.mission,
+        # 히스토리에는 사용자 입력만 저장 — 텔레그램은 맥락 주입본(req.mission) 대신
+        # display_mission(원본 입력)을 넘긴다. 실행은 아래 req.mission(맥락 포함)으로.
+        mission=req.display_mission or req.mission,
         started_at=started_at,
         model=req.model_override,
         effort=req.effort,
@@ -251,7 +275,9 @@ async def start_mission(req: MissionRequest) -> MissionStartResponse:
 
     async def _bg() -> None:
         await _run_mission_bg(
-            mission_id, mission_text, working_dir, queue, run_options, db_id, trace_id
+            mission_id, mission_text, working_dir, queue, run_options, db_id, trace_id,
+            source=req.source if req.source in ("web", "telegram", "cli", "schedule") else "web",
+            display_mission=req.display_mission or "",
         )
 
     await spawn_mission(mission_id, trace_id, _bg, mission_preview=req.mission)
@@ -260,12 +286,20 @@ async def start_mission(req: MissionRequest) -> MissionStartResponse:
 
 @router.get("", response_model=list[MissionSummarySchema])
 async def list_missions(
-    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    since: Annotated[float | None, Query()] = None,
+    until: Annotated[float | None, Query()] = None,
 ) -> list[MissionSummarySchema]:
+    """미션(채팅) 목록. since/until(epoch초) 주면 해당 기간 조회(히스토리 날짜범위)."""
     if not _storage:
         raise HTTPException(status_code=503, detail="스토리지 미초기화")
-    rows = await _storage.recent_missions(limit=limit, offset=offset)
+    if since is not None or until is not None:
+        import time as _t
+        rows = await _storage.missions_in_range(
+            since=since or 0.0, until=until if until is not None else _t.time() + 86400, limit=min(limit, 1000))
+    else:
+        rows = await _storage.recent_missions(limit=limit, offset=offset)
     return [MissionSummarySchema(**r) for r in rows]
 
 
@@ -311,11 +345,8 @@ async def _drain_tail(queue: asyncio.Queue, ws: WebSocket, mission_id: str) -> N
             event = await asyncio.wait_for(queue.get(), timeout=remaining)
         except asyncio.TimeoutError:
             return
-        try:
-            await ws.send_json(event)
-        except Exception as e:
-            logger.error("ws_send_failed", error=str(e), event_type=event.get("type"), mission_id=mission_id)
-            return
+        # 단일 큐를 여러 WS가 나눠 소비해도(같은 미션 다중 구독) 모든 소켓에 fan-out.
+        await manager.broadcast(mission_id, event)
         # report_saved가 마지막 후행 이벤트 — 받으면 즉시 종료.
         if event.get("type") == "report_saved":
             return
@@ -346,11 +377,9 @@ async def ws_mission(ws: WebSocket, mission_id: str) -> None:
                         logger.error("ws_send_failed", error=str(e), event_type="ping", mission_id=mission_id)
                         return
                     continue
-                try:
-                    await ws.send_json(event)
-                except Exception as e:
-                    logger.error("ws_send_failed", error=str(e), event_type=event.get("type"), mission_id=mission_id)
-                    continue
+                # 자기 소켓이 아닌 매니저 broadcast로 — 같은 미션을 여러 WS가 구독해도
+                # 큐가 분배되지 않고 모든 소켓이 동일 이벤트를 받는다(이벤트 도난 방지).
+                await manager.broadcast(mission_id, event)
                 if event.get("type") == "mission_done":
                     # mission_done 뒤에 report_saved가 발행되므로 즉시 닫지 않고
                     # 잠깐 큐를 drain — 안 그러면 report_saved가 영구 유실된다.

@@ -23,6 +23,8 @@ from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
 
+from ..core import config
+
 logger = logging.getLogger(__name__)
 
 CONTEXT_TTL_HOURS = 48.0          # 대화 맥락 보관 기간 (2일)
@@ -136,36 +138,46 @@ async def send_telegram_chunks(
     """텍스트를 청크로 분할해 텔레그램에 순차 전송한다.
 
     2개 이상 청크면 CHUNK_THROTTLE_SEC 간격을 두어 연속 전송 throttle을 적용한다.
+    Telegram flood control(RetryAfter)에 걸리면 지정 시간만큼 대기 후 그 청크를
+    1회 재전송한다 — 미처리 시 결과 뒷부분이 통째로 유실된다.
     """
+    from telegram.error import RetryAfter
+
     chunks = split_message(text)
     for i, chunk in enumerate(chunks):
         if i > 0:
             await asyncio.sleep(CHUNK_THROTTLE_SEC)
-        await bot.send_message(
-            chat_id=chat_id,
-            text=chunk,
-            parse_mode=parse_mode,
-            disable_web_page_preview=True,
-        )
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=chunk,
+                parse_mode=parse_mode,
+                disable_web_page_preview=True,
+            )
+        except RetryAfter as exc:
+            wait = min(float(exc.retry_after) + 0.5, 60.0)
+            logger.warning("telegram_flood_control: retry in %.1fs (chunk %d/%d)",
+                           wait, i + 1, len(chunks))
+            await asyncio.sleep(wait)
+            await bot.send_message(
+                chat_id=chat_id,
+                text=chunk,
+                parse_mode=parse_mode,
+                disable_web_page_preview=True,
+            )
 
 
 def _data_dir() -> Path:
-    return Path(os.environ.get("DATA_DIR", "./data")).resolve()
+    return config.data_dir()
 
 
 def _base_url() -> str:
-    return os.getenv("MAESTRO_URL", "http://127.0.0.1:8000").rstrip("/")
+    return config.maestro_url()
 
 
 def _allowed_users() -> set[int]:
     """TELEGRAM_ALLOWED_USERS=123,456 — 비어 있으면 모두 허용."""
-    raw = os.getenv("TELEGRAM_ALLOWED_USERS", "")
-    out: set[int] = set()
-    for part in raw.replace(";", ",").split(","):
-        part = part.strip()
-        if part.isdigit():
-            out.add(int(part))
-    return out
+    return set(config.telegram_allowed_users())
 
 
 # ── 대화 맥락 저장소 (2일 보관) ──────────────────────────────────────────────
@@ -187,11 +199,13 @@ class ContextStore:
             self._data = {}
 
     def _save(self) -> None:
+        # 임시 파일에 쓴 뒤 os.replace(원자적 교체) — 저장 도중 프로세스가 죽어도
+        # 기존 파일이 파손되지 않는다(파손 시 _load가 {}로 리셋해 맥락 전체 소실).
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(
-                json.dumps(self._data, ensure_ascii=False), "utf-8"
-            )
+            tmp = self._path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._data, ensure_ascii=False), "utf-8")
+            os.replace(tmp, self._path)
         except OSError as exc:
             logger.warning("telegram_context_save_failed: %s", exc)
 
@@ -210,7 +224,7 @@ class ContextStore:
             self._data.setdefault(str(chat_id), []).append(
                 {"ts": time.time(), "role": role, "text": text[:2000]}
             )
-            self._save()
+            await asyncio.to_thread(self._save)
 
     async def history(self, chat_id: int) -> list[dict]:
         async with self._lock:
@@ -221,7 +235,7 @@ class ContextStore:
         """해당 채팅의 대화 맥락 삭제 후 저장 (/reset)."""
         async with self._lock:
             self._data.pop(str(chat_id), None)
-            self._save()
+            await asyncio.to_thread(self._save)
 
 
 def build_mission_with_context(history: list[dict], mission: str) -> str:
@@ -363,8 +377,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _uploads_dir() -> Path:
-    raw = Path(os.environ.get("WORKSPACE_DIR", "./workspace"))
-    base = raw if raw.is_absolute() else (_PROJECT_ROOT / raw).resolve()
+    base = config.workspace_dir(base=_PROJECT_ROOT)
     d = base / "telegram_uploads"
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -415,11 +428,12 @@ async def handle_image(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if file_obj is None:
         return
 
-    uploads = _uploads_dir()
-    _prune_uploads(uploads)
+    uploads = await asyncio.to_thread(_uploads_dir)
+    await asyncio.to_thread(_prune_uploads, uploads)
     path = uploads / f"{msg.chat_id}_{int(time.time() * 1000)}{ext}"
     await file_obj.download_to_drive(custom_path=str(path))
-    logger.info("telegram_image_saved: %s (%d bytes)", path.name, path.stat().st_size)
+    _stat = await asyncio.to_thread(path.stat)
+    logger.info("telegram_image_saved: %s (%d bytes)", path.name, _stat.st_size)
 
     caption = (msg.caption or "").strip()
     if caption:
@@ -506,7 +520,9 @@ async def _run_mission(
             # 1. 미션 시작 (source=telegram → 히스토리 탭에서 구분 표시)
             async with session.post(
                 f"{base_url}/api/missions",
-                json={"mission": mission_text, "source": "telegram"},
+                # mission=맥락 주입본(실행용), display_mission=원본 입력(히스토리 임무 컬럼용).
+                # context_note(이미지 첨부 접미사 포함)는 맥락 store 전용 — 히스토리엔 순수 원본만.
+                json={"mission": mission_text, "display_mission": display, "source": "telegram"},
                 headers={"Content-Type": "application/json"},
             ) as resp:
                 if resp.status != 200:
@@ -518,16 +534,37 @@ async def _run_mission(
                 db_id = data.get("db_id")
 
             # 2. WebSocket 스트리밍 — 진행 상황을 메시지 수정으로 표시
-            # deadline: MISSION_MAX_WAIT_SEC(2시간) 초과 시 루프 탈출
+            # sock_read=None이라 프레임이 안 오면 async for가 무한 대기하고 deadline이
+            # 검사되지 않는다(서버 무응답/절전 등 half-open 연결에서 핸들러가 영구 대기)
+            # → scheduler.py와 동일하게 receive를 남은 deadline으로 감싸 상한을 강제한다.
             _deadline = asyncio.get_event_loop().time() + MISSION_MAX_WAIT_SEC
-            async with session.ws_connect(f"{ws_base}/api/missions/{mission_id}/ws") as ws:
-                async for raw in ws:
-                    if asyncio.get_event_loop().time() > _deadline:
+            async with session.ws_connect(
+                f"{ws_base}/api/missions/{mission_id}/ws", heartbeat=30.0
+            ) as ws:
+                while True:
+                    remaining = _deadline - asyncio.get_event_loop().time()
+                    if remaining <= 0:
                         lines.append(
                             f"\n⏱ 대기 시간 초과 ({MISSION_MAX_WAIT_SEC // 60}분) — "
                             "결과는 MAESTRO UI에서 확인하세요."
                         )
                         await flush(force=True)
+                        break
+                    try:
+                        raw = await asyncio.wait_for(ws.receive(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        lines.append(
+                            f"\n⏱ 대기 시간 초과 ({MISSION_MAX_WAIT_SEC // 60}분) — "
+                            "결과는 MAESTRO UI에서 확인하세요."
+                        )
+                        await flush(force=True)
+                        break
+                    if raw.type in (
+                        aiohttp.WSMsgType.CLOSE,
+                        aiohttp.WSMsgType.CLOSING,
+                        aiohttp.WSMsgType.CLOSED,
+                        aiohttp.WSMsgType.ERROR,
+                    ):
                         break
                     if raw.type != aiohttp.WSMsgType.TEXT:
                         continue
@@ -631,7 +668,7 @@ async def start_bot() -> Application | None:
 
     반환된 Application을 stop_bot()에 넘겨 종료한다. 토큰 없으면 None (봇 비활성).
     """
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    token = config.telegram_bot_token()
     if not token:
         logger.info("telegram bot disabled (no TELEGRAM_BOT_TOKEN)")
         return None
@@ -680,11 +717,11 @@ async def send_notification(
     chat_id 미지정 시 TELEGRAM_NOTIFY_CHAT_ID → 허용 사용자 첫 번째 순으로 사용
     (DM 봇은 chat_id == user_id). 토큰/대상 없으면 False.
     """
-    token = (token or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+    token = (token or "").strip() or config.telegram_bot_token()
     if not token:
         return False
     if chat_id is None:
-        raw = os.getenv("TELEGRAM_NOTIFY_CHAT_ID", "").strip()
+        raw = config.telegram_notify_chat_id()
         if raw.lstrip("-").isdigit():
             chat_id = int(raw)
         else:
@@ -705,14 +742,24 @@ async def send_notification(
 # ── 독립 프로세스 진입점 (poetry run maestro-telegram) ──────────────────────
 
 def run() -> None:
-    from dotenv import load_dotenv
-    load_dotenv()
+    import sys
 
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    # 마스터 설정(config/master.env) 로드 — 모든 연결 정보의 단일 소스
+    config.load()
+
+    # Windows 한국어 로케일에서 stdout이 파이프/리다이렉트되면 cp949 —
+    # 아래 emoji print가 UnicodeEncodeError로 기동 즉시 죽는다 (web/main.py와 동일 처리).
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
+
+    token = config.telegram_bot_token()
     if not token:
         raise RuntimeError(
-            "TELEGRAM_BOT_TOKEN 환경변수를 설정하세요.\n"
-            "BotFather에서 봇 생성 후 토큰을 .env에 추가하면 됩니다."
+            "TELEGRAM_BOT_TOKEN을 설정하세요.\n"
+            "BotFather에서 봇 생성 후 토큰을 config/master.env에 추가하면 됩니다."
         )
 
     logging.basicConfig(

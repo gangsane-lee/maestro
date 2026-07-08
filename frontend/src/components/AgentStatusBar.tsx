@@ -24,26 +24,25 @@ export default function AgentStatusBar() {
 
   const entries = useMemo(() => [...runningByTab.entries()], [runningByTab])
 
+  // 대기 중(실행 0)일 때는 막대 자체를 숨겨 화면 상단 공간을 회수.
+  if (totalRunning === 0) return null
+
   return (
     <div className="agent-status-bar">
-      {totalRunning === 0 ? (
-        <span className="agent-status-bar-idle">모든 에이전트 대기 중</span>
-      ) : (
-        entries.map(([tabId, { label, agents }], groupIdx) => (
-          <div key={tabId} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {groupIdx > 0 && <span className="tab-agent-sep">│</span>}
-            <div className="tab-agent-group">
-              <span className="tab-agent-label">{label}:</span>
-              {agents.map((agent) => (
-                <div key={`${tabId}-${agent}`} className="agent-chip-running">
-                  <PulsingDot />
-                  <span>{agent}</span>
-                </div>
-              ))}
-            </div>
+      {entries.map(([tabId, { label, agents }], groupIdx) => (
+        <div key={tabId} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {groupIdx > 0 && <span className="tab-agent-sep">│</span>}
+          <div className="tab-agent-group">
+            <span className="tab-agent-label">{label}:</span>
+            {agents.map((agent) => (
+              <div key={`${tabId}-${agent}`} className="agent-chip-running">
+                <PulsingDot />
+                <span>{agent}</span>
+              </div>
+            ))}
           </div>
-        ))
-      )}
+        </div>
+      ))}
       <style>{`
         @keyframes agentBarPulse {
           0%, 100% { opacity: 1; }

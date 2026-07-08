@@ -2,6 +2,7 @@
 .env
 .env.local
 frontend/.env.local
+config/master.env
 
 # ── Python ────────────────────────────────────────────────────
 __pycache__/
@@ -19,9 +20,15 @@ frontend/dist/
 frontend/tsconfig.tsbuildinfo
 
 # ── 런타임 데이터 (로컬 전용) ──────────────────────────────────
+# 주의: DB 백업(.bak_*)·WAL/SHM에는 미션 대화 원문(토큰 등 민감 정보 포함 가능)이
+# 들어간다 — 공개 리포 유출 사고 방지를 위해 반드시 전부 제외.
 data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.bak_*
 data/*.csv
 data/telegram_context.json
+data/analysis/
 data/backtest_results/
 data/reports/
 workspace/

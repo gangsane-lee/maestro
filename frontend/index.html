@@ -2,9 +2,35 @@
 <html lang="ko">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- maximum-scale=1: iOS Safari가 입력 포커스 시 강제 확대하는 것 방지(핀치 줌은 iOS가 항상 허용).
+         viewport-fit=cover: 노치/홈바 영역까지 배경이 채워지도록. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0f17" />
+    <!-- iOS 홈 화면 추가 시 주소창 없는 앱 모드로 실행 -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="MAESTRO" />
     <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/favicon.png" />
     <title>MAESTRO</title>
+    <!-- DevExtreme 테마 CSS — 저장된 테마 한 벌만 첫 페인트 전에 주입.
+         파서 블로킹 인라인 스크립트가 <link>를 동기 삽입하므로 FOUC 없음(스타일시트
+         로딩이 렌더링을 막는다). 과거엔 다크·라이트 <link> 2개를 정적 선언해
+         프리로드 스캐너가 둘 다(각 745KB) 다운로드했다 — disabled는 '적용'만 막고
+         다운로드는 못 막는다. 비활성 테마는 lib/dxTheme.ts가 첫 전환 때 생성.
+         id 규약(dx-theme-*)은 ensureLink와 동일. -->
+    <script>
+      (function () {
+        var mode = 'dark';
+        try { if (localStorage.getItem('app_theme') === 'light') mode = 'light'; } catch (e) { /* 다크 기본 */ }
+        document.documentElement.setAttribute('data-theme', mode);
+        var l = document.createElement('link');
+        l.id = 'dx-theme-' + mode;
+        l.rel = 'stylesheet';
+        l.href = '/dx/dx.fluent.blue.' + mode + '.compact.css';
+        document.head.appendChild(l);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

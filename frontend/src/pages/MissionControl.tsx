@@ -1,7 +1,8 @@
-import { useCallback, useContext, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ActiveMissionsContext } from '../App'
 import { api, connectMissionWs, WsEvent } from '../api/client'
+import MarkdownView from '../components/MarkdownView'
 import {
   MissionTabsContext,
   loadHistory,
@@ -23,8 +24,8 @@ import { loadTemplates, saveTemplates } from '../lib/storage'
 // ── Constants ────────────────────────────────────────────────────────────────
 
 const MODEL_OPTIONS = [
-  { label: 'Fable 5',    value: 'claude-fable-5' },
-  { label: 'Opus 4.7',   value: 'claude-opus-4-7' },
+  { label: '자동 (기본 Opus 4.8)', value: '' },   // 비우면 백엔드가 MODEL_MAP(전부 Opus 4.8) 사용
+  { label: 'Opus 4.8',   value: 'claude-opus-4-8' },
   { label: 'Sonnet 4.6', value: 'claude-sonnet-4-6' },
   { label: 'Haiku 4.5',  value: 'claude-haiku-4-5-20251001' },
 ]
@@ -173,12 +174,12 @@ function PulseDot({ status }: { status: DotStatus }) {
 
 export default function MissionControl() {
   const navigate = useNavigate()
-  const { setAgentRunning } = useContext(ActiveMissionsContext)
+  const { setAgentRunning, clearTabAgents } = useContext(ActiveMissionsContext)
 
   // ── Tab state (from context — persists across navigation) ──────────────────
   const {
     tabs, activeTabId, setActiveTabId,
-    patchTab, addTab, closeTab,
+    patchTab, addTab, openPrefillTab, closeTab,
     disconnectRefs,
   } = useContext(MissionTabsContext)
 
@@ -190,6 +191,9 @@ export default function MissionControl() {
   const savedPromptRef = useRef<string>('')
 
   const { dd, updateFromInput, moveSel, close: closeDd, openSlashPalette } = useMissionDropdown()
+
+  // 결과 전문 "크게 보기" 모달
+  const [bigView, setBigView] = useState(false)
 
   // ── Derived ────────────────────────────────────────────────────────────────
   const activeTab = useMemo(
@@ -295,10 +299,11 @@ export default function MissionControl() {
     const prefill = (location.state as { prefill?: string } | null)?.prefill
     if (prefill && lastPrefillKey.current !== location.key) {
       lastPrefillKey.current = location.key
-      patchTab(activeTabId, { prompt: prefill })
+      // 실행 중인 탭을 덮지 않고 빈/유휴 탭 재사용 또는 새 탭에 채운다(중복 추가 방지)
+      openPrefillTab(prefill)
       textareaRef.current?.focus()
     }
-  }, [location.key, location.state, activeTabId, patchTab])
+  }, [location.key, location.state, openPrefillTab])
 
   // ── Cancel ─────────────────────────────────────────────────────────────────
   const handleCancel = useCallback(async () => {
@@ -378,9 +383,9 @@ export default function MissionControl() {
       }
       if (text.startsWith('/model:')) {
         const alias = text.slice('/model:'.length)
-        const map: Record<string, string> = { fable: 'claude-fable-5', opus: 'claude-opus-4-7', sonnet: 'claude-sonnet-4-6', haiku: 'claude-haiku-4-5-20251001' }
-        if (map[alias]) {
-          patchTab(tabId, (t) => ({ model: map[alias], prompt: '', logs: [...t.logs, mkLog('info', `  Model → ${map[alias]}`)] }))
+        const map: Record<string, string> = { auto: '', opus: 'claude-opus-4-8', sonnet: 'claude-sonnet-4-6', haiku: 'claude-haiku-4-5-20251001' }
+        if (alias in map) {
+          patchTab(tabId, (t) => ({ model: map[alias], prompt: '', logs: [...t.logs, mkLog('info', `  Model → ${map[alias] || '자동(역할별)'}`)] }))
         } else {
           patchTab(tabId, { prompt: '' })
         }
@@ -463,6 +468,7 @@ export default function MissionControl() {
               missionResult: { success: ev.success, summary: ev.summary ?? '', totalCost: ev.total_cost },
             }
           })
+          clearTabAgents(tabId)  // 잔여 실행표시 정리(이벤트 유실 대비)
           playChime(ev.success)
           notifyDesktop(
             ev.success ? '✅ MAESTRO — 미션 완료' : '❌ MAESTRO — 미션 실패',
@@ -508,6 +514,7 @@ export default function MissionControl() {
             running: false, prompt: '',
             logs: [...t.logs, mkLog('info', '  Cancelled.')],
           }))
+          clearTabAgents(tabId)
           break
         case 'error':
           patchTab(tabId, (t) => ({
@@ -515,6 +522,7 @@ export default function MissionControl() {
             missionResult: { success: false, summary: ev.message, totalCost: t.totalCost },
             logs: [...t.logs, mkLog('error', `  ✗  ${ev.message}`)],
           }))
+          clearTabAgents(tabId)
           playChime(false)
           notifyDesktop('❌ MAESTRO — 오류', ev.message)
           break
@@ -529,7 +537,6 @@ export default function MissionControl() {
         exec_mode: tab.execMode,
         context_mission_ids: tab.missionDbIds.length > 0 ? tab.missionDbIds : undefined,
       })
-      console.log('[mission] started', { mission_id, db_id, tabId })
       patchTab(tabId, (t) => ({
         missionId: mission_id,
         ...(db_id != null ? { missionDbIds: [...t.missionDbIds, db_id] } : {}),
@@ -539,16 +546,19 @@ export default function MissionControl() {
           running: false,
           logs: [...t.logs, mkLog('error', '  Connection lost. Check history for results.')],
         } : {})
+        clearTabAgents(tabId)  // WS 종료 시 잔여 실행표시 정리
       })
       disconnectRefs.current.set(tabId, disc)
     } catch (err) {
-      console.error('[mission] start failed', err)
+      const e = err as Error & { status?: number }
+      const capped = e.status === 429
       patchTab(tabId, (t) => ({
         running: false,
-        logs: [...t.logs, mkLog('error', `  Failed to start: ${err}`)],
+        logs: [...t.logs, mkLog('error', capped ? `  ⛔ ${e.message}` : `  Failed to start: ${e.message}`)],
       }))
+      clearTabAgents(tabId)
     }
-  }, [tabs, activeTabId, patchTab, setAgentRunning, navigate, disconnectRefs])
+  }, [tabs, activeTabId, patchTab, setAgentRunning, clearTabAgents, navigate, disconnectRefs])
 
   // ── Input handlers ─────────────────────────────────────────────────────────
   const handleChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -663,8 +673,8 @@ export default function MissionControl() {
     <div style={S.root}>
 
       {/* ── Header ── */}
-      <div style={S.header}>
-        <span style={S.logo}>명령 입력창</span>
+      <div className="mc-header" style={S.header}>
+        <span style={S.logo}>💬 채팅</span>
         <div style={S.controls}>
           <span style={S.ctrlLabel}>Model</span>
           <select style={S.sel} value={activeTab.model}
@@ -715,7 +725,7 @@ export default function MissionControl() {
       </div>
 
       {/* ── Body ── */}
-      <div style={S.body}>
+      <div className="mc-body" style={S.body}>
 
         {/* Terminal */}
         <div style={S.terminal} ref={terminalRef}>
@@ -771,15 +781,18 @@ export default function MissionControl() {
                 <span style={{ fontSize: 11, color: 'var(--txt-muted)' }}>
                   ${activeTab.missionResult.totalCost.toFixed(4)}
                 </span>
+                {activeTab.missionResult.summary && (
+                  <button
+                    onClick={() => setBigView(true)}
+                    title="결과를 큰 창으로 보기"
+                    style={{ marginLeft: 'auto', fontSize: 11, padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
+                      background: 'var(--bg-card)', color: 'var(--txt-muted)', border: '1px solid var(--border)' }}
+                  >⤢ 크게 보기</button>
+                )}
               </div>
               {activeTab.missionResult.summary && (
-                <div style={{
-                  fontSize: 12.5, color: 'var(--txt)', lineHeight: 1.7,
-                  whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                  fontFamily: '"Cascadia Code","Fira Code","Consolas",monospace',
-                  maxHeight: '60vh', overflowY: 'auto', paddingRight: 6,
-                }}>
-                  {activeTab.missionResult.summary}
+                <div style={{ maxHeight: '60vh', overflowY: 'auto', paddingRight: 6 }}>
+                  <MarkdownView source={activeTab.missionResult.summary} />
                 </div>
               )}
             </div>
@@ -789,7 +802,7 @@ export default function MissionControl() {
         </div>
 
         {/* Pipeline panel */}
-        <div style={S.pipeline}>
+        <div className="mc-pipeline" style={S.pipeline}>
           {runningAgents.length > 0 && (
             <div style={S.pSection}>
               <div style={S.pSectionTitle}>
@@ -936,6 +949,40 @@ export default function MissionControl() {
           </div>
         </div>
       </div>
+
+      {/* ── 결과 크게 보기 모달 ── */}
+      {bigView && activeTab.missionResult?.summary && (
+        <div
+          onClick={() => setBigView(false)}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.55)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '4vh 4vw',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 12,
+              width: 'min(1000px, 96vw)', maxHeight: '92vh', display: 'flex', flexDirection: 'column',
+              boxShadow: '0 24px 80px rgba(0,0,0,0.5)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 18px', borderBottom: '1px solid var(--border)' }}>
+              <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--txt)' }}>
+                {activeTab.missionResult.success ? '✓ 결과' : '✗ 결과'}
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--txt-muted)' }}>${activeTab.missionResult.totalCost.toFixed(4)}</span>
+              <button
+                onClick={() => setBigView(false)}
+                style={{ marginLeft: 'auto', fontSize: 18, lineHeight: 1, cursor: 'pointer', background: 'none', border: 'none', color: 'var(--txt-muted)' }}
+              >✕</button>
+            </div>
+            <div style={{ overflowY: 'auto', padding: '18px 22px' }}>
+              <MarkdownView source={activeTab.missionResult.summary} />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Global styles ── */}
       <style>{`

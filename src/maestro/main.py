@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import time
 from pathlib import Path
@@ -13,6 +12,7 @@ import structlog
 from .agents.executor import AgentExecutor
 from .agents.registry import AGENT_REGISTRY
 from .commander.commander import Commander
+from .core import config
 from .core.claude import ClaudeClient
 from .core.models import Task, MissionContext
 from .core.retry import RetryConfig, circuit_registry
@@ -265,27 +265,25 @@ class MAESTROREPL:
 # ── 진입점 ────────────────────────────────────────────────────────────────────
 
 async def _main(debug: bool = False, workspace: str | None = None) -> None:
-    from dotenv import load_dotenv
-    load_dotenv()
+    # 마스터 설정(config/master.env) 로드 — DB·LLM API 등 모든 연결 정보의 단일 소스
+    config.load()
 
     _setup_logging(debug)
 
-    working_dir = Path(
-        workspace
-        or os.environ.get("WORKSPACE_DIR", "")
-        or Path.cwd()
-    ).resolve()
+    working_dir = (Path(workspace).resolve() if workspace
+                   else config.workspace_dir(default=Path.cwd()))
     working_dir.mkdir(parents=True, exist_ok=True)
 
-    data_dir = Path(os.environ.get("DATA_DIR", working_dir / "data")).resolve()
+    data_dir = config.data_dir(default=working_dir / "data")
     data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = config.db_path(data_dir)
 
     client = ClaudeClient()
-    storage = MissionStorage(data_dir / "missions.db")
+    storage = MissionStorage(db_path)
     try:
         await storage.initialize()
         # 웹과 동일하게 CLI도 스키마 마이그레이션 적용 — v2(trace)/v3(timing) 컬럼 보장.
-        await run_pending(data_dir / "missions.db")
+        await run_pending(db_path)
     except Exception as exc:
         print(f"[경고] 미션 히스토리 저장 불가: {exc}", file=sys.stderr)
 

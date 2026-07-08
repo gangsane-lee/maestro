@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, type UsageInfo, type UsageWindow } from '../api/client'
+import LoadingOverlay from '../components/LoadingOverlay'
+import { usePolling } from '../lib/usePolling'
 
 function formatTime(date: Date) {
   return date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -67,9 +69,9 @@ export default function Usage() {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
   const [loading, setLoading] = useState(false)
 
-  const fetchUsage = useCallback(() => {
+  const fetchUsage = useCallback((force = false) => {
     setLoading(true)
-    api.getUsage()
+    api.getUsage(force)  // 수동 새로고침만 30초 클라이언트 캐시 우회
       .then((data) => {
         setUsage(data)
         setLastUpdated(new Date())
@@ -78,14 +80,12 @@ export default function Usage() {
       .finally(() => setLoading(false))
   }, [])
 
-  useEffect(() => {
-    fetchUsage()
-    const id = setInterval(fetchUsage, 60_000)
-    return () => clearInterval(id)
-  }, [fetchUsage])
+  usePolling(fetchUsage, 60_000)
 
   const pct = usage?.used_pct ?? 0
   const barColor = pct >= 90 ? '#ef4444' : pct >= 70 ? '#f97316' : '#3b82f6'
+
+  if (loading && !usage) return <LoadingOverlay label="비용 현황을 불러오는 중…" />
 
   return (
     <div>
@@ -223,7 +223,7 @@ export default function Usage() {
           &nbsp;·&nbsp;1분마다 자동 갱신
         </span>
         <button
-          onClick={fetchUsage}
+          onClick={() => fetchUsage(true)}
           disabled={loading}
           style={{
             padding: '5px 14px',

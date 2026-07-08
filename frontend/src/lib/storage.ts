@@ -5,6 +5,9 @@ export const STORAGE_KEYS = {
   disabledAgents: 'disabled_agents',
   templates: 'mc_templates',
   lastMissionSettings: 'mc_last_settings',
+  realEstate: 'real_estate_calc',
+  assetCardOrder: 'asset_card_order',
+  wlFavs: 'maestro_wl_favs',        // 관심종목 즐겨찾기 섹터 (PortfolioTab과 공유)
 } as const
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS]

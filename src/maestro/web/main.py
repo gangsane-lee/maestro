@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,7 +21,9 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
+from ..core import config
 from ..core.claude import ClaudeClient
 from ..core.storage import MissionStorage
 from ..core.telemetry import configure_structlog
@@ -36,48 +38,114 @@ from .routes import stats as stats_route
 from .routes import system as system_route
 from .routes import usage as usage_route
 from .routes import portfolio as portfolio_route
+from .routes import assets as assets_route
+from .routes import market as market_route
+from .routes import study as study_route
+from .routes import notifications as notifications_route
+from .routes import users as users_route
 from ..core.kis_client import KISClient
+from ..core.toss_client import TossClient
+from ..core.broker import BrokerClient
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    from dotenv import load_dotenv
-    load_dotenv()
+    # 마스터 설정(config/master.env) 로드 — DB·LLM API 등 모든 연결 정보의 단일 소스
+    config.load()
 
     # Telemetry — mission_id/trace_id 자동 부착 (contextvars 기반)
     configure_structlog()
 
-    workspace = Path(os.environ.get("WORKSPACE_DIR", "./workspace")).resolve()
+    workspace = config.workspace_dir()
     workspace.mkdir(parents=True, exist_ok=True)
-    data_dir = Path(os.environ.get("DATA_DIR", "./data")).resolve()
+    data_dir = config.data_dir()
     data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = config.db_path(data_dir)
 
     client = ClaudeClient()
+    # 증권 데이터: 토스증권 우선 + 한투(KIS) 폴백. KIS 인스턴스는 시장 수급
+    # 라우트(/api/market)와 공유해 토큰 발급을 1회로 합친다.
     kis = KISClient()
-    storage = MissionStorage(data_dir / "missions.db")
+    toss = TossClient()
+    broker = BrokerClient(toss, kis)
+    storage = MissionStorage(db_path)
     try:
         await storage.initialize()
-        applied = await run_pending(data_dir / "missions.db")
+        applied = await run_pending(db_path)
         if applied:
             print(f"[migrations] applied versions: {applied}", file=sys.stderr)
+        # 직전 크래시/강제종료로 중단된 고아 draft 미션 정리 (시작 시점엔 실행 중 미션 없음)
+        orphaned = await storage.fail_orphaned_drafts(time.time())
+        if orphaned:
+            print(f"[startup] 중단된 미션 {orphaned}건을 실패로 정리", file=sys.stderr)
     except Exception as exc:
         print(f"[경고] DB 초기화/마이그레이션 실패: {exc}", file=sys.stderr)
 
     # 라우터에 의존성 주입
     stats_route.mark_started()
     missions_route.init(storage, client, workspace)
-    agents_route.init(client, workspace)
+    agents_route.init(client, workspace, storage)
+    # 에이전트별 세부 설정 오버라이드(모델·max_turns) 영속값 로드 → 공유 상태에 적용
+    try:
+        import json as _json
+
+        from ..core import agent_settings
+        _raw = await storage.get_setting("agent_overrides")
+        agent_settings.load(_json.loads(_raw) if _raw else {})
+    except Exception as exc:
+        print(f"[경고] 에이전트 오버라이드 로드 실패: {exc}", file=sys.stderr)
+    # 비활성 에이전트 목록 영속값 로드 → 라우팅 강제(parser/dag가 general 폴백)
+    try:
+        import json as _json2
+
+        from ..core import agent_disable
+        _draw = await storage.get_setting("disabled_agents")
+        agent_disable.load(_json2.loads(_draw) if _draw else [])
+    except Exception as exc:
+        print(f"[경고] 비활성 에이전트 로드 실패: {exc}", file=sys.stderr)
     stats_route.init(storage)
     usage_route.init(storage)
     schedules_route.init(storage)
     news_route.init(storage)
+    # 뉴스 봇 시드 (최초 1회): news_bots가 비어 있으면 .env TELEGRAM_NEWS_BOT_TOKEN을
+    # SAN/RIM(이후 BOT3…) 봇으로 등록. 이후엔 admin이 단일 소스(토큰 커밋 회피).
+    try:
+        if not await storage.list_news_bots():
+            _raw = config.telegram_news_bot_token()
+            _default_chat = config.telegram_notify_chat_id()
+            if not _default_chat:
+                _allowed = config.telegram_allowed_users()
+                _default_chat = str(_allowed[0]) if _allowed else ""
+            _names = ["SAN", "RIM"]
+            _i = 0
+            for _part in _raw.replace(";", ",").split(","):
+                _part = _part.strip()
+                if not _part:
+                    continue
+                _tok, _sep, _chat = _part.rpartition("@")
+                _token = _tok.strip() if _sep else _part
+                _chat_id = _chat.strip() if _sep else _default_chat
+                await storage.create_news_bot(
+                    _names[_i] if _i < len(_names) else f"BOT{_i + 1}",
+                    _token, _chat_id, note="",
+                )
+                _i += 1
+            if _i:
+                print(f"[startup] news_bots 시드 완료: {_i}개", file=sys.stderr)
+    except Exception as exc:
+        print(f"[경고] 뉴스 봇 시드 실패: {exc}", file=sys.stderr)
     quotes_route.init(storage)
     admin_route.init(storage)
     try:
         await admin_route.ensure_default(storage)
     except Exception as exc:
         print(f"[경고] 관리 비밀번호 시드 실패: {exc}", file=sys.stderr)
-    portfolio_route.init(storage, kis)
+    portfolio_route.init(storage, broker)
+    assets_route.init(storage)
+    market_route.init(storage, broker, kis)
+    study_route.init(storage)
+    notifications_route.init(storage)
+    users_route.init(storage)
 
     # 예약 미션 스케줄러 — 30초 폴링 백그라운드 태스크
     from .scheduler import scheduler_loop
@@ -94,6 +162,16 @@ async def _lifespan(app: FastAPI):
     except Exception as exc:
         print(f"[경고] 텔레그램 봇 시작 실패 (웹 서버는 계속 동작): {exc}", file=sys.stderr)
 
+    # 메모리북 전용 봇 (TELEGRAM_MEMORYBOOK_BOT_TOKEN) — 입력→분석→저장/철회/원복
+    memorybook_app = None
+    try:
+        from ..telegram.memorybook_bot import start_bot as _mb_start
+        memorybook_app = await _mb_start()
+        if memorybook_app:
+            print("[telegram] memorybook bot polling started (background)", file=sys.stderr)
+    except Exception as exc:
+        print(f"[경고] 메모리북 봇 시작 실패 (웹 서버는 계속 동작): {exc}", file=sys.stderr)
+
     yield
 
     scheduler_task.cancel()
@@ -104,6 +182,22 @@ async def _lifespan(app: FastAPI):
     try:
         from ..telegram.bot import stop_bot as _stop
         await _stop(telegram_app)
+    except Exception:
+        pass
+    try:
+        from ..telegram.memorybook_bot import stop_bot as _mb_stop
+        await _mb_stop(memorybook_app)
+    except Exception:
+        pass
+    # 공유 HTTP 커넥션 정리 (미정리 시 종료 경고 로그만 남지만 깔끔하게)
+    try:
+        from ..core import news as _news_core
+        from ..core import toss_quotes as _toss_quotes
+        await kis.aclose()
+        await toss.aclose()
+        await _toss_quotes.aclose()
+        await _news_core.close_session()
+        await portfolio_route.close_http_session()
     except Exception:
         pass
     await storage.close()
@@ -124,12 +218,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# SPA 진입점(index.html)은 캐시 금지 — 새 빌드 배포 후 새로고침만으로 즉시 반영
-# (에셋 파일은 해시 파일명이라 장기 캐시 무해)
+# JS 번들·API JSON 압축 — Tailscale 모바일 첫 로드 전송량 약 4.4MB → ~1.2MB.
+# compresslevel 6: 기본값 9는 CPU 대비 축소율 이득이 미미. WS에는 적용되지 않음.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+
+# 캐시 정책 3분기 — SPA 라우트는 no-cache(새 빌드 즉시 반영), 해시 파일명 에셋은
+# 1년 immutable(재방문 시 재검증 왕복 제거), dx 테마 CSS는 비해시 경로라 1일.
 @app.middleware("http")
-async def _no_cache_index(request, call_next):
+async def _cache_policy(request, call_next):
     response = await call_next(request)
-    if "." not in request.url.path.rsplit("/", 1)[-1]:  # /, /portfolio 등 SPA 라우트
+    path = request.url.path
+    if path.startswith("/assets/"):
+        # 404까지 장기 캐시되지 않게 성공 응답에만 부착
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path.startswith("/dx/"):
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=86400"
+    elif "." not in path.rsplit("/", 1)[-1]:  # /, /portfolio 등 SPA 라우트
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -142,8 +248,13 @@ app.include_router(schedules_route.router)
 app.include_router(news_route.router)
 app.include_router(quotes_route.router)
 app.include_router(portfolio_route.router)
+app.include_router(assets_route.router)
+app.include_router(market_route.router)
+app.include_router(study_route.router)
+app.include_router(notifications_route.router)
 app.include_router(system_route.router)
 app.include_router(admin_route.router)
+app.include_router(users_route.router)
 
 # WebSocket 라우터는 missions.py에 포함됨
 # /ws/missions/{id} → missions_route.router 내 websocket 핸들러

@@ -39,6 +39,7 @@ uvicorn           = {extras = ["standard"], version = "^0.48.0"}
 websockets        = "^13.0"
 python-telegram-bot = "^21.0"
 aiohttp           = "^3.9"
+lxml = "^6.1.1"
 
 [tool.poetry.extras]
 quant = ["vectorbt"]

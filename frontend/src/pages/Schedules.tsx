@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { api, type Schedule } from '../api/client'
+import LoadingOverlay from '../components/LoadingOverlay'
+import ErrorBanner from '../components/ErrorBanner'
+import EmptyState from '../components/EmptyState'
+import { usePolling } from '../lib/usePolling'
 
 // 예약 미션 (v5) — 정기 스케줄 CRUD. 실행은 백엔드 스케줄러(30초 폴링)가 담당.
 
@@ -40,15 +44,12 @@ export default function Schedules() {
   const [minutes, setMinutes] = useState(60)
   const [notify, setNotify] = useState(true)
 
+  const [loading, setLoading] = useState(true)
   const refresh = useCallback(() => {
-    api.listSchedules().then(setItems).catch((e) => setError(String(e)))
+    api.listSchedules().then(setItems).catch((e) => setError(String(e))).finally(() => setLoading(false))
   }, [])
 
-  useEffect(() => {
-    refresh()
-    const id = setInterval(refresh, 30_000)
-    return () => clearInterval(id)
-  }, [refresh])
+  usePolling(refresh, 30_000)
 
   const handleCreate = async () => {
     if (!name.trim() || !mission.trim()) return
@@ -82,16 +83,13 @@ export default function Schedules() {
   const runNow = (s: Schedule) =>
     api.runScheduleNow(s.id).then(refresh).catch((e) => setError(String(e)))
 
+  if (loading) return <LoadingOverlay label="예약 미션을 불러오는 중…" />
+
   return (
     <div>
       <div className="page-title">예약 미션</div>
 
-      {error && (
-        <div style={{ color: '#f87171', fontSize: 13, marginBottom: 16, padding: '10px 14px', background: 'rgba(239,68,68,0.08)', borderRadius: 8, border: '1px solid rgba(239,68,68,0.2)' }}>
-          {error}
-          <button onClick={() => setError(null)} style={{ marginLeft: 10, background: 'none', border: 'none', color: '#f87171', cursor: 'pointer' }}>✕</button>
-        </div>
-      )}
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
 
       <div style={{ fontSize: 12, color: 'var(--txt-muted)', marginBottom: 16, lineHeight: 1.6 }}>
         정해진 주기에 MAESTRO 에이전트가 미션을 자동 실행합니다.
@@ -174,8 +172,8 @@ export default function Schedules() {
 
       {/* 목록 */}
       {items.length === 0 ? (
-        <div className="section-card" style={{ color: 'var(--txt-muted)', fontSize: 13 }}>
-          등록된 예약 미션이 없습니다.
+        <div className="section-card">
+          <EmptyState icon="🗓️" message="등록된 예약 미션이 없습니다." hint="위 ＋ 버튼으로 첫 예약을 추가해 보세요." />
         </div>
       ) : (
         items.map((s) => (

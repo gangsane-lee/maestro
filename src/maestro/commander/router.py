@@ -79,9 +79,9 @@ def classify(mission: str) -> RouteResult:
     Returns:
         RouteResult with:
           path = "fast"     → 단일 에이전트 직접 실행 (파서 생략)
-          path = "standard" → Sonnet 파서
-          path = "complex"  → Opus 파서 (다중 의존성 파이프라인 신호가 있을 때만)
-        domain은 파서의 도메인 힌트로 사용 (오케스트레이터 선택 가이드).
+          path = "standard" → 워커 1~2개 직접 배정
+          path = "complex"  → 오케스트레이터 위임 (다중 의존성 파이프라인 신호가 있을 때만)
+        model은 전 에이전트 통일(Opus 4.8), domain은 오케스트레이터 선택 가이드.
     """
     request = extract_request(mission)
     text = request.lower()
@@ -99,26 +99,26 @@ def classify(mission: str) -> RouteResult:
             and not has_dev and not has_pipeline
             and not has_wealth and not has_invest):
         if _QUERY_PAT.search(request):
-            return RouteResult("fast", "claude-haiku-4-5-20251001", "info_query", domain="general")
+            return RouteResult("fast", "claude-opus-4-8", "info_query", domain="general")
         for pat in _SIMPLE_PATTERNS:
             if pat.match(request):
-                return RouteResult("fast", "claude-haiku-4-5-20251001", "simple_pattern", domain="general")
+                return RouteResult("fast", "claude-opus-4-8", "simple_pattern", domain="general")
 
     # WEALTH (자산관리/세금/예산) — 포트폴리오 등 겹치는 단어는 wealth 우선
     if has_wealth:
         if has_pipeline or len(request) > 80:
-            return RouteResult("complex", "claude-opus-4-7", "wealth_pipeline", domain="wealth")
-        return RouteResult("standard", "claude-sonnet-4-6", "wealth_keywords", domain="wealth")
+            return RouteResult("complex", "claude-opus-4-8", "wealth_pipeline", domain="wealth")
+        return RouteResult("standard", "claude-opus-4-8", "wealth_keywords", domain="wealth")
 
     # INVEST (주식/퀀트)
     if has_invest:
         if has_pipeline or len(request) > 80:
-            return RouteResult("complex", "claude-opus-4-7", "invest_pipeline", domain="invest")
-        return RouteResult("standard", "claude-sonnet-4-6", "invest_keywords", domain="invest")
+            return RouteResult("complex", "claude-opus-4-8", "invest_pipeline", domain="invest")
+        return RouteResult("standard", "claude-opus-4-8", "invest_keywords", domain="invest")
 
     # DEV (코딩)
     if has_dev:
-        return RouteResult("standard", "claude-sonnet-4-6", "dev_keywords", domain="dev")
+        return RouteResult("standard", "claude-opus-4-8", "dev_keywords", domain="dev")
 
     # 기본 → 일반 도메인
-    return RouteResult("standard", "claude-sonnet-4-6", "default", domain="general")
+    return RouteResult("standard", "claude-opus-4-8", "default", domain="general")

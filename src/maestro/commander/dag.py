@@ -9,6 +9,7 @@ from __future__ import annotations
 import structlog
 
 from ..agents.registry import AGENT_REGISTRY
+from ..core.agent_disable import is_disabled
 from ..core.models import Task
 
 logger = structlog.get_logger()
@@ -30,6 +31,10 @@ def build_sub_phases(phases_data: list, prefix: str) -> list[list[Task]]:
             agent = t.get("agent", "general")
             if agent not in valid_agents:
                 logger.warning("sub_phase_invalid_agent", agent=agent, fallback="general")
+                agent = "general"
+            elif is_disabled(agent):
+                # ADMIN에서 비활성화된 워커 → general 폴백 (오케스트레이터 확장에도 강제)
+                logger.warning("sub_phase_disabled_agent", agent=agent, fallback="general")
                 agent = "general"
             phase.append(Task(
                 id=f"{prefix}__{t['id']}",

@@ -176,6 +176,7 @@ class Commander:
                     self._auto_inject_context(result, remaining_tasks)
 
             # ── 2번: risk_manager REJECTED → invest 파이프라인 재실행 ──────────
+            repair_failed = False  # risk repair(critical) 페이즈 실패 추적
             risk_result = next(
                 (r for r in phase_results if r.agent == "risk_manager" and r.success),
                 None,
@@ -212,9 +213,12 @@ class Commander:
                     for r in repair_results:
                         if r.success:
                             self._auto_inject_context(r, remaining_tasks)
+                    # repair 태스크는 전부 critical — 하나라도 실패하면 재실행 파이프라인 실패
+                    if any(not r.success for r in repair_results if isinstance(r, AgentResult)):
+                        repair_failed = True
 
             # ── critical 실패 처리 ─────────────────────────────────────────────
-            phase_failed_critical = any(
+            phase_failed_critical = repair_failed or any(
                 not r.success and next(
                     (t.critical for t in phase_tasks if t.id == r.task_id), False
                 )
@@ -294,6 +298,7 @@ class Commander:
         emitter: EventEmitter,
         run_options: RunOptions | None,
     ) -> list[AgentResult]:
+        phase_start = time.time()  # 예외 결과의 started_at 근사값 (통계/타임라인 누락 방지)
         raw_results = await asyncio.gather(
             *[self._run_task(t, context, emitter, run_options) for t in phase_tasks],
             return_exceptions=True,
@@ -307,7 +312,9 @@ class Commander:
                     task_id=task.id, agent=task.agent,
                     content=error_msg, success=False,
                     trace_id=get_context().get("trace_id"),
+                    span_id=new_span_id(),
                     parent_task_id=task.parent_task_id,
+                    started_at=phase_start,
                 )
                 results.append(failed)
                 context.add_failure(task.id, error_msg)

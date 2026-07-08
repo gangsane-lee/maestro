@@ -1,4 +1,10 @@
-"""claude-agent-sdk 래퍼: 모델 라우팅, 비용 추적 (MAX CLI 인증 사용 — API 과금 없음)."""
+"""LLM 클라이언트: 모델 라우팅 + 비용 추적.
+
+공급자는 마스터 파일(config/master.env)의 LLM_PROVIDER가 결정한다:
+- claude_cli(기본): claude-agent-sdk MAX CLI subprocess — API 과금 없음
+- internal: 사내 LLM API (core/internal_llm.py — OpenAI 호환 HTTP)
+호출부(commander/routes/executor)는 공급자와 무관하게 ClaudeClient만 쓴다.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
+
+from . import config
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
@@ -24,31 +32,43 @@ from claude_agent_sdk import (
 
 logger = structlog.get_logger()
 
+# ── 전역 서브프로세스 상한 ──────────────────────────────────────────────────────
+# 각 에이전트 실행은 `claude` CLI(node) 서브프로세스를 1개 띄운다. 동시 미션 ×
+# 미션 내부 phase 병렬(asyncio.gather)이 곱해지면 수십 개가 동시에 떠 저사양(8GB)
+# RAM을 초과 → OOM으로 백엔드가 강제 종료된다. 미션 단위 세마포어(mission_runner)
+# 와 별개로, **전체 동시 CLI 서브프로세스 개수**를 전역에서 직접 제한한다.
+# 오케스트레이터는 자식을 직접 안고 실행하지 않고(완료 후 commander가 확장) 슬롯을
+# 점유한 채 자식 슬롯을 기다리지 않으므로 데드락 없음.
+# internal 공급자도 같은 세마포어를 공유해 사내 게이트웨이 동시 호출을 제한한다.
+_MAX_CONCURRENT_AGENTS = 0
+_agent_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_agent_semaphore() -> asyncio.Semaphore:
+    """이벤트 루프 안에서 lazy init — 첫 에이전트 실행 시 마스터 설정을 읽는다."""
+    global _agent_semaphore, _MAX_CONCURRENT_AGENTS
+    if _agent_semaphore is None:
+        _MAX_CONCURRENT_AGENTS = config.max_concurrent_agents()
+        _agent_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_AGENTS)
+    return _agent_semaphore
+
+
 # ── RunOptions ────────────────────────────────────────────────────────────────
 
 @dataclass
 class RunOptions:
-    """미션 실행 옵션 (모델 오버라이드, Effort 레벨, 권한 모드)."""
+    """미션 실행 옵션 (모델 오버라이드, Effort 레벨, 권한 모드).
+
+    effort는 모델을 바꾸지 않고 thinking/턴 깊이(max_turns 배수)만 조절한다.
+    모델은 역할별 MODEL_MAP(또는 model_override)이 결정 — effort와 분리.
+    """
     model_override: str | None = None
-    effort: str = "balanced"              # "balanced" | "thorough" | "max" | "xhigh" | "ultracode"
+    effort: str = "ultracode"             # 기본 최대 — "balanced"|"thorough"|"max"|"xhigh"|"ultracode"
     permission_mode: str = "bypassPermissions"  # "bypassPermissions" | "acceptEdits" | "plan" | "default"
 
 
-# ── 모델 프로모션 헬퍼 ──────────────────────────────────────────────────────────
-
-_MODEL_TIER: dict[str, int] = {
-    "claude-haiku-4-5-20251001": 0,
-    "claude-sonnet-4-6":         1,
-    "claude-opus-4-7":           2,
-    "claude-fable-5":            3,
-}
-_TIER_MODEL: dict[int, str] = {v: k for k, v in _MODEL_TIER.items()}
-
-def _promote(model: str, steps: int = 1, cap: int = 3) -> str:
-    """cap: 승격 상한 티어 — max는 opus(2)까지, xhigh/ultracode만 fable(3) 도달."""
-    tier = _MODEL_TIER.get(model, 1)
-    return _TIER_MODEL.get(min(tier + steps, cap), model)
-
+# ── Effort 배수 (max_turns·thinking 깊이) ──────────────────────────────────────
+# 모델 승격과 분리: effort는 깊이만 키우고 모델은 역할별로 유지한다.
 
 _EFFORT_MULTIPLIER: dict[str, float] = {
     "balanced":  1.0,
@@ -58,46 +78,58 @@ _EFFORT_MULTIPLIER: dict[str, float] = {
     "ultracode": 3.0,
 }
 
-# ── 모델 라우팅 테이블 ────────────────────────────────────────────────────────
+# ── 모델 라우팅 테이블 (역할별 3-티어 배분) ─────────────────────────────────────
+
+# 모델 티어 상수 — 표기 표준형(검증된 문자열).
+#   opus  : 고난도 추론·합성·리스크 판단·코드 리뷰·전략/백테스트·복잡한 오케스트레이션
+#   sonnet: 일반 작성·조사·도메인 Q&A·데이터 분석·라우팅·코드 생성 등 중간 난이도
+#   haiku : 단순 포맷팅·요약·데이터 ETL·경량 유틸성 작업
+# 배분 근거(2026-06-17, Claude 5x 플랜 전환): 역할 난이도 × 호출 빈도 × 실패 영향도.
+# 개별 조정은 ADMIN 에이전트 설정 오버라이드(agent_settings)로 언제든 가능 —
+# 이 표는 '역할별 기본 모델'(_DEFAULT_MODEL 스냅샷의 원천)일 뿐이다.
+# 비-fast 실행 에이전트는 이 표를, fast 경로 단일 에이전트는 router.classify() 모델을 쓴다.
+_OPUS = "claude-opus-4-8"
+_SONNET = "claude-sonnet-4-6"
+_HAIKU = "claude-haiku-4-5-20251001"
 
 MODEL_MAP: dict[str, str] = {
-    # 분류/게이트 — opus (commander는 파서 호환 별칭, risk_manager는 승인 게이트)
-    "commander":    "claude-opus-4-7",
-    "risk_manager": "claude-opus-4-7",
-    # 라우터 — 기계적 분류라 haiku로 충분, 지연 최소화
-    "mission_router": "claude-haiku-4-5-20251001",
-    # 카테고리 대표 오케스트레이터 → sonnet
-    "general_orch": "claude-sonnet-4-6",
-    "dev_orch":     "claude-sonnet-4-6",
-    "invest_orch":  "claude-sonnet-4-6",
-    "wealth_orch":  "claude-sonnet-4-6",
-    # general 도메인 워커 → sonnet (data_analyst·domain_expert·decision_planner 신규)
-    "general":      "claude-sonnet-4-6",
-    "researcher":   "claude-sonnet-4-6",
-    "writer":       "claude-sonnet-4-6",
-    "data_analyst":     "claude-sonnet-4-6",
-    "domain_expert":    "claude-sonnet-4-6",
-    "decision_planner": "claude-sonnet-4-6",
-    # dev 워커 → sonnet (devops·docs_writer만 haiku)
-    "frontend":     "claude-sonnet-4-6",
-    "backend":      "claude-sonnet-4-6",
-    "database":     "claude-sonnet-4-6",
-    "tester":       "claude-sonnet-4-6",
-    "code_reviewer": "claude-sonnet-4-6",
-    # invest 워커 → sonnet (equity_analyst·technical_analyst 신규, market_data만 haiku)
-    "strategy":     "claude-sonnet-4-6",
-    "backtester":   "claude-sonnet-4-6",
-    "reporter":     "claude-sonnet-4-6",
-    "equity_analyst":    "claude-sonnet-4-6",
-    "technical_analyst": "claude-sonnet-4-6",
-    # wealth 워커 → sonnet
-    "portfolio_manager": "claude-sonnet-4-6",
-    "budget_planner":    "claude-sonnet-4-6",
-    "tax_advisor":  "claude-sonnet-4-6",
-    # 반복·결정론적 작업 → haiku
-    "market_data":  "claude-haiku-4-5-20251001",
-    "devops":       "claude-haiku-4-5-20251001",
-    "docs_writer":  "claude-haiku-4-5-20251001",
+    # 내부 엔진/유틸 (registry 28종 외 — 기존 정책 유지)
+    "commander":    _OPUS,   # 실행 총괄 — 보수적으로 opus 유지
+    "study_analyst": _OPUS,  # 메모리북 분석 — 최신 Opus
+    # 라우팅 계층 — 분류 작업, 전 미션 고빈도 → sonnet (중간 난이도)
+    "mission_router": _SONNET,
+    # 오케스트레이터 — 계획/분해는 미션 전체를 좌우하는 최고 레버리지 → opus
+    "general_orch": _OPUS,
+    "dev_orch":     _OPUS,
+    "invest_orch":  _OPUS,
+    "wealth_orch":  _OPUS,
+    # general 도메인 워커 — 작성·조사·Q&A·데이터·결정은 중간 난이도 → sonnet
+    "general":      _SONNET,   # fast-path 단독 처리(고빈도) + 잡무 워커
+    "researcher":   _SONNET,
+    "writer":       _SONNET,
+    "data_analyst":     _SONNET,
+    "domain_expert":    _SONNET,   # 전 분야 Q&A (高 stakes는 ADMIN 오버라이드로 opus 승격 권장)
+    "decision_planner": _SONNET,
+    # dev 워커 — 코드 생성은 sonnet 강점, 품질 게이트는 code_reviewer(opus)가 담당
+    "backend":      _SONNET,
+    "frontend":     _SONNET,
+    "database":     _SONNET,
+    "tester":       _SONNET,
+    "code_reviewer": _OPUS,    # 보안·버그·성능 심층 리뷰 → opus
+    "devops":       _HAIKU,    # 템플릿형 Docker/실행 스크립트, 저빈도·critical:false → haiku
+    "docs_writer":  _HAIKU,    # 코드 기반 문서/요약, critical:false → haiku
+    # invest 워커
+    "strategy":     _OPUS,     # 룩어헤드 없는 벡터화 퀀트 전략 설계 → opus
+    "backtester":   _OPUS,     # 비용·지표 정합성이 리스크 게이트로 직결 → opus
+    "risk_manager": _OPUS,     # APPROVED/REJECTED 판정 게이트(재설계 트리거) → opus
+    "equity_analyst":    _OPUS,    # 펀더멘털·밸류에이션 합성 → opus
+    "technical_analyst": _SONNET,  # 지표/레벨은 알고리즘 계산 중심 → sonnet
+    "reporter":     _OPUS,     # 상충 입력 합성 + 최종 사용자 리포트 → opus
+    "market_data":  _HAIKU,    # OHLCV 수집·정제·저장(분석 無), 순수 ETL → haiku
+    # wealth 워커 — 시뮬레이션·배분·세제 설명은 중간 난이도(파이썬 계산 동반) → sonnet
+    "budget_planner":    _SONNET,
+    "portfolio_manager": _SONNET,
+    "tax_advisor":  _SONNET,
 }
 
 # 중첩 Claude 프로세스 감지 방지를 위해 제거할 환경 변수
@@ -130,7 +162,7 @@ class ClaudeClient:
         self.total_cost: float = 0.0
 
     def model_for(self, agent_name: str) -> str:
-        return MODEL_MAP.get(agent_name, "claude-sonnet-4-6")
+        return MODEL_MAP.get(agent_name, "claude-opus-4-8")
 
     async def run_agent(
         self,
@@ -146,24 +178,30 @@ class ClaudeClient:
         """에이전트를 실행하고 (content, cost_usd) 를 반환한다."""
         opts = run_options or RunOptions()
 
-        # 모델 결정: override → effort 프로모션 → MODEL_MAP
-        base_model = self.model_for(agent_name)
-        if opts.model_override:
-            model = opts.model_override
-        elif opts.effort == "ultracode":
-            # 2단계 승격: haiku→opus, sonnet→fable, opus→fable
-            model = _promote(base_model, steps=2)
-        elif opts.effort == "xhigh":
-            # 1단계 승격, fable까지 허용: opus→fable
-            model = _promote(base_model, steps=1)
-        elif opts.effort == "max":
-            # 기존 동작 보존: 1단계 승격하되 opus 상한 (fable 미도달)
-            model = _promote(base_model, steps=1, cap=2)
-        elif opts.effort == "thorough":
-            # haiku만 sonnet으로 승격
-            model = _promote(base_model, steps=1) if base_model == "claude-haiku-4-5-20251001" else base_model
-        else:
-            model = base_model
+        # 모델 결정: override가 있으면 그것, 없으면 역할별 MODEL_MAP.
+        # effort는 모델을 승격하지 않는다(역할별 모델 유지) — 깊이만 아래 배수로 조절.
+        model = opts.model_override or self.model_for(agent_name)
+
+        # ── 사내 API 경로 (LLM_PROVIDER=internal) ────────────────────────────
+        # 연결 정보는 전부 마스터 파일(core/config.py) 경유. CLI subprocess 없이
+        # HTTP 호출하되, 동시 호출 상한은 아래 CLI 경로와 같은 세마포어를 공유한다.
+        if config.llm_provider() == "internal":
+            from .internal_llm import run_internal_agent
+
+            sem = _get_agent_semaphore()
+            if sem.locked():
+                logger.info("agent_waiting_internal_slot", agent=agent_name,
+                            max_agents=_MAX_CONCURRENT_AGENTS)
+            async with sem:
+                content, cost = await run_internal_agent(
+                    agent_name=agent_name,
+                    model=config.internal_model_for(model),
+                    system_prompt=system_prompt,
+                    prompt=prompt,
+                    on_progress=on_progress,
+                )
+            self.total_cost += cost
+            return content, cost
 
         # max_turns: effort 배수 적용
         multiplier = _EFFORT_MULTIPLIER.get(opts.effort, 1.0)
@@ -220,7 +258,13 @@ class ClaudeClient:
 
         # CLI spawn 실패(WinError 5 등)는 출력이 시작되기 전의 실패이므로
         # 안전하게 재시도 가능 — 최대 3회, 0.8s/1.6s 백오프.
-        for attempt in range(3):
+        # 전역 세마포어로 동시 CLI 서브프로세스 수를 제한(저사양 RAM OOM 방지).
+        sem = _get_agent_semaphore()
+        if sem.locked():
+            logger.info("agent_subprocess_waiting", agent=agent_name,
+                        max_agents=_MAX_CONCURRENT_AGENTS)
+        async with sem:
+          for attempt in range(3):
             content_parts = []
             cost = 0.0
             sdk_error = None

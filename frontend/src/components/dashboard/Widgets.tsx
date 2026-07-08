@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  api, type HealthState, type NewsWatch, type Schedule, type Stats,
-  type TickerQuote, type UsageInfo,
+  api, type HealthState, type NewsWatch, type Stats,
+  type UsageInfo,
 } from '../../api/client'
+import { DOMAIN_META } from '../../lib/domains'
+import { usePolling } from '../../lib/usePolling'
 
-// 대시보드 위젯 모음 — StatusStrip · UsageTiles · QuoteWatch · QuickActions ·
-// InsightPanel · BriefingWidget. 각 위젯이 자기 폴링을 소유한다.
+// 대시보드 위젯 모음 — StatusStrip · UsageTiles · InsightPanel · BriefingWidget.
+// 각 위젯이 자기 폴링을 소유한다.
 
 function timeAgoFmt(sec: number): string {
   if (sec < 3600) return `${Math.floor(sec / 60)}분`
@@ -27,17 +29,11 @@ export function StatusStrip() {
   const [health, setHealth] = useState<HealthState | null>(null)
   const [dead, setDead] = useState(false)
 
-  useEffect(() => {
-    let cancelled = false
-    const poll = () => {
-      api.getHealth()
-        .then((h) => { if (!cancelled) { setHealth(h); setDead(false) } })
-        .catch(() => { if (!cancelled) setDead(true) })
-    }
-    poll()
-    const id = setInterval(poll, 30_000)
-    return () => { cancelled = true; clearInterval(id) }
-  }, [])
+  usePolling(() => {
+    api.getHealth()
+      .then((h) => { setHealth(h); setDead(false) })
+      .catch(() => setDead(true))
+  }, 30_000)
 
   const dot = (ok: boolean) => (
     <span style={{
@@ -64,8 +60,9 @@ export function StatusStrip() {
           <span>{dot(true)} 백엔드 {timeAgoFmt(health.uptime_sec)}</span>
           <span>{dot(health.telegram)} 텔레그램</span>
           <span>{dot(health.scheduler)} 스케줄러</span>
-          <span style={{ color: health.queue.running.length ? 'var(--mc-running)' : 'var(--txt-muted)' }}>
-            ⚙ 실행 {health.queue.running.length}/{health.queue.max_concurrent}
+          <span style={{ color: (health.search_load ?? health.queue.running.length) ? 'var(--mc-running)' : 'var(--txt-muted)' }}
+            title="채팅 미션 + 메모리북 분석 합산 동시 실행 / 상한">
+            ⚙ 검색 {health.search_load ?? health.queue.running.length}/{health.search_cap ?? health.queue.max_concurrent}
             {health.queue.waiting.length > 0 && ` (대기 ${health.queue.waiting.length})`}
           </span>
           <span style={{ color: diskCrit ? 'var(--error)' : diskWarn ? 'var(--warn)' : 'var(--txt-muted)', fontWeight: diskWarn ? 700 : 400 }}>
@@ -107,13 +104,7 @@ function MiniGauge({ label, pct, resetsAt }: { label: string; pct: number | null
 
 export function UsageTiles({ stats }: { stats: Stats | null }) {
   const [usage, setUsage] = useState<UsageInfo | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    const poll = () => api.getUsage().then((u) => { if (!cancelled) setUsage(u) }).catch(() => {})
-    poll()
-    const id = setInterval(poll, 60_000)
-    return () => { cancelled = true; clearInterval(id) }
-  }, [])
+  usePolling(() => { api.getUsage().then(setUsage).catch(() => {}) }, 60_000)
 
   const { todayCost, weekCost } = useMemo(() => {
     const daily = stats?.daily ?? []
@@ -150,243 +141,20 @@ export function UsageTiles({ stats }: { stats: Stats | null }) {
   )
 }
 
-// ── ③ 관심종목 시세 워치 (상세 표시 + 순서 변경) ─────────────────────────────
-function fmtQuotePrice(q: TickerQuote): string {
-  if (q.price == null) return '—'
-  const cur = q.currency
-  const digits = q.market === 'KR' ? 0 : 2
-  const n = q.price.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })
-  if (cur === 'KRW') return `${n}원`
-  if (cur === 'USD') return `$${n}`
-  return cur ? `${n} ${cur}` : n
-}
-
-function fmtChange(q: TickerQuote): string {
-  const ch = q.change ?? 0
-  const sign = ch >= 0 ? '+' : '−'
-  const digits = q.market === 'KR' ? 0 : 2
-  const abs = Math.abs(ch).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })
-  return `${sign}${abs} (${ch >= 0 ? '+' : '−'}${Math.abs(q.change_pct ?? 0).toFixed(2)}%)`
-}
-
-export function QuoteWatch() {
-  const [items, setItems] = useState<TickerQuote[]>([])
-  const [symbol, setSymbol] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-
-  const refresh = useCallback(() => {
-    api.getQuotes().then((r) => setItems(r.items)).catch(() => {})
-  }, [])
-
-  useEffect(() => {
-    refresh()
-    const id = setInterval(refresh, 300_000) // 백엔드 캐시 10분 — 5분 폴링이면 충분
-    return () => clearInterval(id)
-  }, [refresh])
-
-  const add = async () => {
-    if (!symbol.trim()) return
-    setBusy(true); setErr(null)
-    try {
-      await api.createTickerWatch({ symbol: symbol.trim() })
-      setSymbol('')
-      refresh()
-    } catch (e) {
-      setErr(String(e).replace(/^Error:\s*/, ''))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  // 순서 변경 — 낙관적 업데이트 후 서버에 저장
-  const move = (idx: number, dir: -1 | 1) => {
-    const next = [...items]
-    const j = idx + dir
-    if (j < 0 || j >= next.length) return
-    ;[next[idx], next[j]] = [next[j], next[idx]]
-    setItems(next)
-    api.reorderTickerWatches(next.map((q) => q.id)).catch(() => refresh())
-  }
-
-  const stateColor = (q: TickerQuote) =>
-    q.market_state === 'PRE' || q.market_state === 'PREPRE' ? '#fbbf24'
-      : q.market_state?.startsWith('POST') ? '#a78bfa'
-        : q.market_state === 'CLOSED' ? 'var(--txt-dim)' : '#34d399'
-
-  return (
-    <div className="section-card" style={{ marginBottom: 0 }}>
-      <h3>📈 관심종목</h3>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-        <input
-          className="dash-input"
-          placeholder="티커로 조회·추가 (예: 005930, AAPL, BTC-USD)"
-          value={symbol}
-          onChange={(e) => setSymbol(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') add() }}
-        />
-        <button className="dash-btn-accent" onClick={add} disabled={busy || !symbol.trim()}>
-          {busy ? '확인 중…' : '추가'}
-        </button>
-      </div>
-      {err && <div style={{ fontSize: 11, color: 'var(--error)', marginBottom: 8 }}>{err}</div>}
-      {items.length === 0 ? (
-        <div style={{ fontSize: 12, color: 'var(--txt-muted)' }}>티커를 입력해 관심종목을 추가하세요 (지연 시세).</div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {items.map((q, idx) => {
-            const up = (q.change_pct ?? 0) >= 0
-            const col = q.error ? 'var(--txt-muted)' : up ? '#f87171' : '#60a5fa' // 한국식 상승빨강·하락파랑
-            return (
-              <div key={q.id} className="quote-row" style={{ alignItems: 'stretch' }}>
-                {/* 순서 변경 */}
-                <span style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 1 }}>
-                  <button className="quote-move" title="위로" disabled={idx === 0} onClick={() => move(idx, -1)}>▲</button>
-                  <button className="quote-move" title="아래로" disabled={idx === items.length - 1} onClick={() => move(idx, 1)}>▼</button>
-                </span>
-                {/* 종목명 + 티커 + 시장 */}
-                <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
-                  <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--txt)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {q.label || q.name || q.ticker}
-                  </span>
-                  <span style={{ fontSize: 10.5, color: 'var(--txt-muted)', display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <b style={{ color: 'var(--txt-muted)' }}>{q.ticker ?? q.symbol}</b>
-                    {q.market && <span>· {q.market}</span>}
-                    {q.market_label && <span style={{ color: stateColor(q) }}>· {q.market_label}</span>}
-                  </span>
-                </span>
-                {/* 가격 + 등락(액/%) */}
-                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', justifyContent: 'center' }}>
-                  <span style={{ fontWeight: 700, fontSize: 13, fontVariantNumeric: 'tabular-nums', color: 'var(--txt)' }}>
-                    {fmtQuotePrice(q)}
-                  </span>
-                  <span style={{ fontSize: 11, fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: col }}>
-                    {q.error ? '조회 실패' : `${up ? '▲' : '▼'} ${fmtChange(q)}`}
-                  </span>
-                  {q.is_extended && q.regular_price != null && (
-                    <span style={{ fontSize: 9.5, color: 'var(--txt-dim)' }}>
-                      정규 {q.regular_price.toLocaleString(undefined, { maximumFractionDigits: q.market === 'KR' ? 0 : 2 })}
-                    </span>
-                  )}
-                </span>
-                <button
-                  className="quote-del"
-                  title="삭제"
-                  onClick={() => api.deleteTickerWatch(q.id).then(refresh)}
-                >✕</button>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  )
-}
-
-// ── ④ 빠른 실행 패널 ─────────────────────────────────────────────────────────
-const PRESET_KEY = 'mc_quick_presets'
-const DEFAULT_PRESETS = [
-  { label: '오늘 시황 브리핑', mission: '오늘 코스피·나스닥 주요 지수와 반도체 섹터 시황을 간단히 브리핑해줘' },
-  { label: '관심 뉴스 요약', mission: '오늘 수집된 뉴스 브리핑 키워드들의 핵심 이슈를 3줄로 요약해줘' },
-]
-
-export function QuickActions({ recentMissions }: { recentMissions: { mission: string }[] }) {
-  const navigate = useNavigate()
-  const [presets, setPresets] = useState<{ label: string; mission: string }[]>(() => {
-    try {
-      const raw = localStorage.getItem(PRESET_KEY)
-      return raw ? JSON.parse(raw) : DEFAULT_PRESETS
-    } catch { return DEFAULT_PRESETS }
-  })
-  const [adding, setAdding] = useState(false)
-  const [newLabel, setNewLabel] = useState('')
-  const [newMission, setNewMission] = useState('')
-
-  const save = (next: { label: string; mission: string }[]) => {
-    setPresets(next)
-    localStorage.setItem(PRESET_KEY, JSON.stringify(next))
-  }
-
-  // 최근 100건에서 2회 이상 실행된 미션 자동 추천 (프리셋과 중복 제외)
-  const suggested = useMemo(() => {
-    const norm = (s: string) => s.trim().replace(/\s+/g, ' ')
-    const freq = new Map<string, number>()
-    for (const m of recentMissions) {
-      const k = norm(m.mission)
-      if (k.length < 6 || k.length > 120) continue
-      freq.set(k, (freq.get(k) ?? 0) + 1)
-    }
-    const presetSet = new Set(presets.map((p) => norm(p.mission)))
-    return [...freq.entries()]
-      .filter(([k, n]) => n >= 2 && !presetSet.has(k))
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-  }, [recentMissions, presets])
-
-  const run = (mission: string) => navigate('/mission', { state: { prefill: mission } })
-
-  return (
-    <div className="section-card" style={{ marginBottom: 0 }}>
-      <h3>⚡ 빠른 실행</h3>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        {presets.map((p, i) => (
-          <span key={i} className="quick-chip" title={p.mission}>
-            <button className="quick-chip-run" onClick={() => run(p.mission)}>{p.label}</button>
-            <button
-              className="quick-chip-del"
-              title="프리셋 삭제"
-              onClick={() => save(presets.filter((_, j) => j !== i))}
-            >✕</button>
-          </span>
-        ))}
-        <button className="quick-chip-add" onClick={() => setAdding((v) => !v)}>
-          {adding ? '✕ 취소' : '＋ 프리셋'}
-        </button>
-      </div>
-      {adding && (
-        <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-          <input className="dash-input" style={{ width: 140 }} placeholder="버튼 이름" value={newLabel} onChange={(e) => setNewLabel(e.target.value)} />
-          <input className="dash-input" style={{ flex: 1, minWidth: 200 }} placeholder="실행할 미션 내용" value={newMission} onChange={(e) => setNewMission(e.target.value)} />
-          <button
-            className="dash-btn-accent"
-            disabled={!newLabel.trim() || !newMission.trim()}
-            onClick={() => {
-              save([...presets, { label: newLabel.trim(), mission: newMission.trim() }])
-              setNewLabel(''); setNewMission(''); setAdding(false)
-            }}
-          >저장</button>
-        </div>
-      )}
-      {suggested.length > 0 && (
-        <div style={{ marginTop: 12 }}>
-          <div style={{ fontSize: 10, color: 'var(--txt-muted)', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 6 }}>자주 실행한 미션</div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            {suggested.map(([mission, n]) => (
-              <button key={mission} className="quick-suggest" onClick={() => run(mission)} title={mission}>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{mission}</span>
-                <span style={{ flexShrink: 0, color: 'var(--txt-muted)', fontSize: 10 }}>{n}회</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
 // ── ⑤ 미션 인사이트 (도메인 분포 + 비용 TOP) ─────────────────────────────────
-const DOMAIN_LABEL: Record<string, { name: string; color: string }> = {
-  general: { name: '일반',     color: '#94a3b8' },
-  dev:     { name: '코딩',     color: '#60a5fa' },
-  invest:  { name: '주식',     color: '#a78bfa' },
-  wealth:  { name: '자산관리', color: '#34d399' },
+function insightPageBtn(disabled: boolean): CSSProperties {
+  return {
+    background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 6,
+    color: 'var(--txt-muted)', width: 22, height: 22, lineHeight: 1, cursor: disabled ? 'default' : 'pointer',
+    fontSize: 13, opacity: disabled ? 0.4 : 1,
+  }
 }
 
 export function InsightPanel({ stats, agentDomains }: {
   stats: Stats | null
   agentDomains: Record<string, string>
 }) {
-  const { domains, topCost, totalRuns } = useMemo(() => {
+  const { domains, allCost, totalRuns } = useMemo(() => {
     const as_ = stats?.agent_stats ?? {}
     const dom: Record<string, number> = {}
     let runs = 0
@@ -398,13 +166,22 @@ export function InsightPanel({ stats, agentDomains }: {
       if (st.cost > 0) costs.push({ agent, cost: st.cost, count: st.count })
     }
     costs.sort((a, b) => b.cost - a.cost)
-    return { domains: dom, topCost: costs.slice(0, 5), totalRuns: runs }
+    return { domains: dom, allCost: costs, totalRuns: runs }
   }, [stats, agentDomains])
 
-  const maxCost = topCost[0]?.cost ?? 1
+  // 비용 TOP 에이전트 — 5개씩 페이지 넘김
+  const PER = 5
+  const [page, setPage] = useState(0)
+  const pageCount = Math.max(1, Math.ceil(allCost.length / PER))
+  // 데이터가 줄어 page가 범위를 벗어나면 클램프 — 안 그러면 버튼 핸들러가 원시 page로
+  // 동작해 "이전"을 여러 번 눌러야 반응하는 문제 발생.
+  useEffect(() => { setPage((p) => Math.min(p, pageCount - 1)) }, [pageCount])
+  const safePage = Math.min(page, pageCount - 1)
+  const pageItems = allCost.slice(safePage * PER, safePage * PER + PER)
+  const maxCost = allCost[0]?.cost ?? 1
 
   return (
-    <div className="section-card" style={{ marginBottom: 0 }}>
+    <div className="section-card">
       <h3>📊 최근 7일 활동 인사이트</h3>
       {totalRuns === 0 ? (
         <div style={{ fontSize: 12, color: 'var(--txt-muted)' }}>최근 7일 실행 기록이 없습니다.</div>
@@ -413,21 +190,32 @@ export function InsightPanel({ stats, agentDomains }: {
           {/* 도메인 분포 가로 스택바 + 범례 */}
           <div className="domain-bar">
             {Object.entries(domains).map(([d, n]) => (
-              <div key={d} style={{ width: `${(n / totalRuns) * 100}%`, background: DOMAIN_LABEL[d]?.color ?? '#64748b' }} />
+              <div key={d} style={{ width: `${(n / totalRuns) * 100}%`, background: DOMAIN_META[d]?.color ?? '#64748b' }} />
             ))}
           </div>
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginTop: 8, marginBottom: 16 }}>
             {Object.entries(domains).sort((a, b) => b[1] - a[1]).map(([d, n]) => (
               <span key={d} style={{ fontSize: 11, color: 'var(--txt-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: 2, background: DOMAIN_LABEL[d]?.color }} />
-                {DOMAIN_LABEL[d]?.name ?? d} {n}건 ({Math.round((n / totalRuns) * 100)}%)
+                <span style={{ width: 8, height: 8, borderRadius: 2, background: DOMAIN_META[d]?.color }} />
+                {DOMAIN_META[d]?.ko ?? d} {n}건 ({Math.round((n / totalRuns) * 100)}%)
               </span>
             ))}
           </div>
-          {/* 비용 TOP 5 에이전트 */}
-          <div style={{ fontSize: 10, color: 'var(--txt-muted)', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 8 }}>비용 TOP 에이전트</div>
+          {/* 비용 TOP 에이전트 — 페이지 넘김 */}
+          <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+            <span style={{ fontSize: 10, color: 'var(--txt-muted)', textTransform: 'uppercase', letterSpacing: 0.8 }}>비용 TOP 에이전트 · {allCost.length}종</span>
+            {pageCount > 1 && (
+              <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button onClick={() => setPage((p) => Math.max(0, p - 1))} disabled={safePage === 0}
+                  style={insightPageBtn(safePage === 0)} aria-label="이전">‹</button>
+                <span style={{ fontSize: 11, color: 'var(--txt-muted)', fontVariantNumeric: 'tabular-nums' }}>{safePage + 1}/{pageCount}</span>
+                <button onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))} disabled={safePage >= pageCount - 1}
+                  style={insightPageBtn(safePage >= pageCount - 1)} aria-label="다음">›</button>
+              </span>
+            )}
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            {topCost.map((c) => (
+            {pageItems.map((c) => (
               <div key={c.agent} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
                 <span style={{ width: 110, color: 'var(--txt)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.agent}</span>
                 <div style={{ flex: 1, height: 7, background: 'var(--bg-card)', borderRadius: 4, overflow: 'hidden' }}>
@@ -467,20 +255,15 @@ function newsDateFmt(item: { published?: string; published_ts?: number }): strin
 
 export function BriefingWidget() {
   const [watches, setWatches] = useState<NewsWatch[]>([])
-  const [schedules, setSchedules] = useState<Schedule[]>([])
   const [busy, setBusy] = useState(false)
+  const [page, setPage] = useState(0)
   const navigate = useNavigate()
 
   const load = useCallback(() => {
     api.listNewsWatches().then(setWatches).catch(() => {})
-    api.listSchedules().then(setSchedules).catch(() => {})
   }, [])
 
-  useEffect(() => {
-    load()
-    const id = setInterval(load, 60_000)
-    return () => clearInterval(id)
-  }, [load])
+  usePolling(load, 60_000)
 
   // 활성 키워드 전체 즉시 수집 후 재로드
   const refreshAll = useCallback(async () => {
@@ -494,17 +277,6 @@ export function BriefingWidget() {
       setBusy(false)
     }
   }, [watches, load])
-
-  const upcoming = useMemo(() => {
-    const evts: { name: string; at: number; icon: string }[] = []
-    for (const s of schedules) {
-      if (s.enabled && s.next_run_at) evts.push({ name: s.name, at: s.next_run_at, icon: '⏰' })
-    }
-    for (const w of watches) {
-      if (w.enabled && w.next_run_at) evts.push({ name: `뉴스 · ${w.keyword}`, at: w.next_run_at, icon: '📰' })
-    }
-    return evts.sort((a, b) => a.at - b.at).slice(0, 3)
-  }, [schedules, watches])
 
   // 키워드별 최신순 3건 + 마지막 수집 시각
   const blocks = useMemo(() =>
@@ -521,15 +293,31 @@ export function BriefingWidget() {
 
   const totalItems = blocks.reduce((acc, b) => acc + b.items.length, 0)
 
+  // 상위 5개 키워드만 한 페이지에 — 나머지는 페이지 넘김
+  const PER = 5
+  const pageCount = Math.max(1, Math.ceil(blocks.length / PER))
+  useEffect(() => { setPage((p) => Math.min(p, pageCount - 1)) }, [pageCount])
+  const safePage = Math.min(page, pageCount - 1)
+  const pageBlocks = blocks.slice(safePage * PER, safePage * PER + PER)
+
   return (
-    <div className="section-card" style={{ marginBottom: 0 }}>
+    <div className="section-card">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
         <h3 style={{ margin: 0 }}>📰 오늘의 브리핑</h3>
         {totalItems > 0 && <span style={{ fontSize: 11, color: 'var(--txt-muted)' }}>{blocks.length}개 키워드 · {totalItems}건</span>}
+        {pageCount > 1 && (
+          <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button onClick={() => setPage((p) => Math.max(0, p - 1))} disabled={safePage === 0}
+              style={insightPageBtn(safePage === 0)} aria-label="이전">‹</button>
+            <span style={{ fontSize: 11, color: 'var(--txt-muted)', fontVariantNumeric: 'tabular-nums' }}>{safePage + 1}/{pageCount}</span>
+            <button onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))} disabled={safePage >= pageCount - 1}
+              style={insightPageBtn(safePage >= pageCount - 1)} aria-label="다음">›</button>
+          </span>
+        )}
         <button
           onClick={refreshAll} disabled={busy}
           title="활성 키워드 즉시 수집"
-          style={{ marginLeft: 'auto', padding: '3px 10px', fontSize: 11, cursor: busy ? 'wait' : 'pointer', borderRadius: 6, background: 'var(--bg-card)', color: 'var(--txt-muted)', border: '1px solid var(--border)' }}
+          style={{ marginLeft: pageCount > 1 ? 0 : 'auto', padding: '3px 10px', fontSize: 11, cursor: busy ? 'wait' : 'pointer', borderRadius: 6, background: 'var(--bg-card)', color: 'var(--txt-muted)', border: '1px solid var(--border)' }}
         >
           {busy ? '수집 중…' : '↻ 새로고침'}
         </button>
@@ -539,8 +327,13 @@ export function BriefingWidget() {
           수집된 뉴스가 없습니다 — <a style={{ color: 'var(--accent)', cursor: 'pointer' }} onClick={() => navigate('/news')}>뉴스 브리핑에서 키워드 추가</a>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 14 }}>
-          {blocks.map((b) => (
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          gap: '14px 28px',
+          marginBottom: 14,
+        }}>
+          {pageBlocks.map((b) => (
             <div key={b.keyword}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 5 }}>
                 <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--accent)' }}>{b.keyword}</span>
@@ -548,8 +341,8 @@ export function BriefingWidget() {
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                 {b.items.map((it, i) => (
-                  <a key={i} href={it.link} target="_blank" rel="noreferrer"
-                    style={{ textDecoration: 'none', display: 'block' }}>
+                  <a key={i} href={it.link} onClick={(e) => { e.preventDefault(); api.openExternal(it.link).catch(() => window.open(it.link, '_blank', 'noopener')) }}
+                    style={{ textDecoration: 'none', display: 'block', cursor: 'pointer' }}>
                     <div className="briefing-link" style={{ marginBottom: 1 }}>· {it.title}</div>
                     <div style={{ fontSize: 10, color: 'var(--txt-dim)', paddingLeft: 9, display: 'flex', gap: 6 }}>
                       {it.source && <span>{it.source}</span>}
@@ -561,20 +354,6 @@ export function BriefingWidget() {
             </div>
           ))}
         </div>
-      )}
-      {upcoming.length > 0 && (
-        <>
-          <div style={{ fontSize: 10, color: 'var(--txt-muted)', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 6 }}>다음 일정</div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            {upcoming.map((e, i) => (
-              <div key={i} style={{ display: 'flex', gap: 8, fontSize: 12, alignItems: 'center' }}>
-                <span>{e.icon}</span>
-                <span style={{ color: 'var(--txt)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{e.name}</span>
-                <span style={{ color: 'var(--warn)', fontWeight: 600, flexShrink: 0 }}>{untilFmt(e.at)}</span>
-              </div>
-            ))}
-          </div>
-        </>
       )}
     </div>
   )

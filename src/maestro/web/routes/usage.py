@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter
 
+from ...core import config
 from ...core.claude_usage import fetch_account_usage
 from ...core.storage import MissionStorage
 
 router = APIRouter(prefix="/api/usage", tags=["usage"])
 
 _storage: MissionStorage | None = None
-
-PLAN_NAME = os.getenv("PLAN_NAME", "Max")
-PLAN_MULTIPLIER = os.getenv("PLAN_MULTIPLIER", "20x")
-DAILY_LIMIT_USD = float(os.getenv("DAILY_LIMIT_USD", "50.0"))
 
 
 def init(storage: MissionStorage) -> None:
@@ -34,7 +30,8 @@ async def get_usage() -> dict:
             pass
 
     used_cost = stats["cost"]
-    used_pct = min(100, round(used_cost / DAILY_LIMIT_USD * 100)) if DAILY_LIMIT_USD > 0 else 0
+    daily_limit = config.daily_limit_usd()
+    used_pct = min(100, round(used_cost / daily_limit * 100)) if daily_limit > 0 else 0
 
     now = datetime.now()
     tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -48,13 +45,14 @@ async def get_usage() -> dict:
     account = await fetch_account_usage()
 
     # 계정 연동이 되면 플랜명은 실제 rateLimitTier에서 가져온 값을 우선.
-    plan = account.get("plan") or PLAN_NAME if account.get("available") else PLAN_NAME
+    plan_default = config.plan_name()
+    plan = account.get("plan") or plan_default if account.get("available") else plan_default
 
     return {
         "plan": plan,
-        "multiplier": PLAN_MULTIPLIER,
+        "multiplier": config.plan_multiplier(),
         "used_cost_usd": round(used_cost, 4),
-        "limit_usd": DAILY_LIMIT_USD,
+        "limit_usd": daily_limit,
         "used_pct": used_pct,
         "mission_count": stats["count"],
         "reset_str": reset_str,

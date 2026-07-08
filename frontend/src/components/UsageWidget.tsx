@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { api, type UsageInfo } from '../api/client'
+import { usePolling } from '../lib/usePolling'
 
 // 잔여 시간 라벨 — 1시간 미만은 분 단위만, 1분 미만·경과는 "곧 재설정" (Usage.tsx와 동일 복사본)
 function formatRemaining(resetMs: number, now: number) {
@@ -13,12 +14,7 @@ function formatRemaining(resetMs: number, now: number) {
 export default function UsageWidget() {
   const [usage, setUsage] = useState<UsageInfo | null>(null)
 
-  useEffect(() => {
-    const fetchUsage = () => api.getUsage().then(setUsage).catch(() => {})
-    fetchUsage()
-    const id = setInterval(fetchUsage, 60_000)
-    return () => clearInterval(id)
-  }, [])
+  usePolling(() => { api.getUsage().then(setUsage).catch(() => {}) }, 60_000)
 
   if (!usage) return null
 

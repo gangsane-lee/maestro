@@ -37,9 +37,15 @@ async def save_report(working_dir: Path, result: MissionResult) -> Path:
     missions_dir = working_dir / "missions"
     await asyncio.to_thread(missions_dir.mkdir, exist_ok=True)
 
-    ts = datetime.fromtimestamp(result.started_at).strftime("%Y%m%d_%H%M")
+    ts = datetime.fromtimestamp(result.started_at).strftime("%Y%m%d_%H%M%S")
     slug = re.sub(r"[^\w가-힣]", "_", result.mission[:30]).strip("_")
     path = missions_dir / f"{ts}_{slug}.md"
+    # 같은 초에 동일 slug 미션(동시 미션)이 겹치면 덮어쓰지 않도록 접미사 부여
+    if await asyncio.to_thread(path.exists):
+        n = 2
+        while await asyncio.to_thread((missions_dir / f"{ts}_{slug}_{n}.md").exists):
+            n += 1
+        path = missions_dir / f"{ts}_{slug}_{n}.md"
 
     lines: list[str] = [
         f"# {result.mission}",

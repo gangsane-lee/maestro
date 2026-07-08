@@ -42,6 +42,7 @@ async def health_state() -> dict:
     import shutil
 
     from ...telegram.bot import is_polling
+    from ..mission_runner import search_cap, search_load
     from ..scheduler import scheduler_alive
 
     disk = shutil.disk_usage("C:\\")
@@ -50,6 +51,8 @@ async def health_state() -> dict:
         "telegram": is_polling(),
         "scheduler": scheduler_alive(),
         "queue": get_queue_state(),
+        "search_load": search_load(),   # 채팅+메모리북 합산 동시 검색 수
+        "search_cap": search_cap(),
         "system": {
             "disk_free_gb": round(disk.free / 1e9, 1),
             "disk_total_gb": round(disk.total / 1e9, 1),
@@ -105,10 +108,8 @@ async def get_stats() -> StatsSchema:
     success_rate = 0.0
 
     if total > 0:
-        # 성공률: 최근 1000개 기준 (또는 전체가 작으면 전체)
-        sample = await _storage.recent_missions(limit=min(total, 1000))
-        succeeded = sum(1 for r in sample if r["success"])
-        success_rate = succeeded / len(sample) * 100 if sample else 0.0
+        # 성공률: 최근 1000개 기준 SQL 집계 — 미션 원문 TEXT 1000행 로드 회피
+        success_rate = await _storage.success_rate_recent(limit=1000)
 
     # 최근 7일 일별 집계 — SQL WHERE로 필터링 후 Python 집계
     cutoff = time.time() - 7 * 86400

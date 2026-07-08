@@ -1,14 +1,25 @@
-import DataGrid, { Column, FilterRow, Pager, Paging, SearchPanel } from 'devextreme-react/data-grid'
+import DataGrid, { Column, FilterPanel, FilterRow, HeaderFilter, Pager, Paging, SearchPanel } from 'devextreme-react/data-grid'
 import Popup from 'devextreme-react/popup'
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { api, MissionDetail, MissionSummary } from '../api/client'
 import SourceBadge from '../components/SourceBadge'
 import TraceTimeline from '../components/TraceTimeline'
+import ErrorBanner from '../components/ErrorBanner'
+import AlertLog from '../components/AlertLog'
+import { useEsc } from '../lib/useEsc'
+import { usePolling } from '../lib/usePolling'
+
+type HistTab = 'missions' | 'alerts'
 
 function formatDate(ts: number) {
   return new Date(ts * 1000).toLocaleString('ko-KR')
 }
+
+// 로컬 날짜 ↔ YYYY-MM-DD (date input). 기본 조회: 최근 1개월.
+const toYmd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const monthAgoYmd = () => { const d = new Date(); d.setMonth(d.getMonth() - 1); return toYmd(d) }
+const dateInput: React.CSSProperties = { padding: '5px 9px', fontSize: 12, background: 'var(--bg-surface)', color: 'var(--txt)', border: '1px solid var(--border)', borderRadius: 7, colorScheme: 'dark' }
 
 function formatDuration(started: number, ended: number | null) {
   if (!ended) return '—'
@@ -22,28 +33,43 @@ export default function History() {
   const [missions, setMissions] = useState<MissionSummary[]>([])
   const [selected, setSelected] = useState<MissionDetail | null>(null)
   const [popupVisible, setPopupVisible] = useState(false)
+  useEsc(popupVisible, () => setPopupVisible(false))
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [lastSync, setLastSync] = useState<Date | null>(null)
   const [error, setError] = useState<string | null>(null)
   // 긴 에이전트 결과 펼침 상태 (팝업 내, task_id 기준)
   const [expandedResults, setExpandedResults] = useState<Set<string>>(new Set())
+  const location = useLocation()
+  const initialTab = (location.state as { tab?: HistTab } | null)?.tab
+  const [tab, setTab] = useState<HistTab>(initialTab ?? 'missions')
+  // 종 패널의 '알림 상세보기'로 들어오면 알림함 탭으로 전환 (이미 마운트된 경우 대비)
+  useEffect(() => {
+    const t = (location.state as { tab?: HistTab } | null)?.tab
+    if (t) setTab(t)
+  }, [location.state])
   const navigate = useNavigate()
+
+  // 날짜 범위 — 기본 최근 1개월. SEARCH 누르면 그 범위로 재조회.
+  const [fromDate, setFromDate] = useState(monthAgoYmd())
+  const [toDate, setToDate] = useState(toYmd(new Date()))
 
   const refresh = useCallback((manual = false) => {
     if (manual) setRefreshing(true)
-    api.listMissions(100)
-      .then((m) => { setMissions(m); setLastSync(new Date()); setError(null) })
+    const since = new Date(`${fromDate}T00:00:00`).getTime() / 1000
+    const until = new Date(`${toDate}T23:59:59`).getTime() / 1000
+    api.listMissions(1000, 0, { since, until })
+      .then((m) => {
+        // 내용 동일 시 참조 유지 — 매분 DataGrid 재바인딩(필터·정렬 재평가) 방지
+        setMissions((prev) => (JSON.stringify(prev) === JSON.stringify(m) ? prev : m))
+        setLastSync(new Date()); setError(null)
+      })
       .catch((e) => setError(String(e)))
       .finally(() => { setLoading(false); setRefreshing(false) })
-  }, [])
+  }, [fromDate, toDate])
 
-  // 최초 로드 + 1분 자동 갱신 — 텔레그램·예약 미션도 가만히 둬도 나타난다
-  useEffect(() => {
-    refresh()
-    const id = setInterval(refresh, 60_000)
-    return () => clearInterval(id)
-  }, [refresh])
+  // 최초 로드 + 1분 자동 갱신 — 텔레그램·예약 채팅도 가만히 둬도 나타난다
+  usePolling(refresh, 60_000)
 
   const handleRowClick = async (id: number) => {
     try {
@@ -58,33 +84,42 @@ export default function History() {
 
   return (
     <div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <div className="page-title" style={{ marginBottom: 18 }}>미션 히스토리</div>
-        <button
-          onClick={() => refresh(true)}
-          disabled={refreshing}
-          title="지금 새로고침 (1분마다 자동 갱신)"
-          style={{
-            marginBottom: 18, padding: '5px 13px', fontSize: 12, fontWeight: 600,
-            cursor: refreshing ? 'wait' : 'pointer', borderRadius: 8,
-            background: 'var(--bg-card)', color: 'var(--txt-muted)',
-            border: '1px solid var(--border)',
-          }}
-        >
-          {refreshing ? '갱신 중…' : '↻ 새로고침'}
-        </button>
-        {lastSync && (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div className="page-title" style={{ marginBottom: 18 }}>히스토리</div>
+        {tab === 'missions' && lastSync && (
           <span style={{ marginBottom: 18, fontSize: 11, color: 'var(--txt-muted)' }}>
             마지막 동기화 {lastSync.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
           </span>
         )}
+        {tab === 'missions' && (
+          <div style={{ marginLeft: 'auto', marginBottom: 18, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input type="date" value={fromDate} max={toDate} onChange={(e) => setFromDate(e.target.value)} style={dateInput} title="조회 시작일" />
+            <span style={{ color: 'var(--txt-dim)', fontSize: 12 }}>~</span>
+            <input type="date" value={toDate} min={fromDate} onChange={(e) => setToDate(e.target.value)} style={dateInput} title="조회 종료일" />
+            <button onClick={() => refresh(true)} disabled={refreshing}
+              style={{ padding: '6px 16px', fontSize: 12, fontWeight: 800, letterSpacing: '0.5px', cursor: refreshing ? 'wait' : 'pointer', borderRadius: 8, border: '1px solid transparent', background: 'linear-gradient(135deg, var(--accent), var(--accent-p))', color: '#fff' }}>
+              {refreshing ? '조회 중…' : 'SEARCH'}
+            </button>
+          </div>
+        )}
       </div>
 
-      {error && (
-        <div style={{ color: '#f87171', fontSize: 13, marginBottom: 16, padding: '10px 14px', background: 'rgba(239,68,68,0.08)', borderRadius: 8, border: '1px solid rgba(239,68,68,0.2)' }}>
-          데이터 로드 실패: {error}
-        </div>
-      )}
+      {/* 탭 — 채팅(미션) / 알림함 */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+        {([['missions', '💬 채팅'], ['alerts', '🔔 알림함']] as const).map(([k, label]) => (
+          <button key={k} onClick={() => setTab(k)} style={{
+            padding: '7px 16px', fontSize: 13, fontWeight: 700, cursor: 'pointer', borderRadius: 10,
+            border: `1px solid ${tab === k ? 'transparent' : 'var(--border)'}`,
+            background: tab === k ? 'linear-gradient(135deg, var(--accent), var(--accent-p))' : 'var(--bg-card)',
+            color: tab === k ? '#fff' : 'var(--txt-muted)',
+          }}>{label}</button>
+        ))}
+      </div>
+
+      {tab === 'alerts' && <AlertLog />}
+
+      {tab === 'missions' && <>
+      <ErrorBanner message={error ? `데이터 로드 실패: ${error}` : null} />
 
       <div className="section-card">
         <DataGrid
@@ -93,24 +128,30 @@ export default function History() {
           showBorders={false}
           rowAlternationEnabled
           hoverStateEnabled
-          noDataText={loading ? '로딩 중...' : '미션 기록 없음'}
+          noDataText={loading ? '로딩 중...' : '해당 기간 채팅 기록 없음'}
           onRowClick={(e) => handleRowClick(e.data.id)}
         >
           <SearchPanel visible placeholder="검색..." />
           <FilterRow visible />
+          <HeaderFilter visible />
+          <FilterPanel visible />
           <Column
             dataField="started_at"
-            caption="시작 시각"
+            caption="시간"
             width={170}
+            alignment="center"
+            allowHeaderFiltering={false}
             defaultSortOrder="desc"
-            cellRender={({ value }: { value: number }) => <span>{formatDate(value)}</span>}
+            cellRender={({ value }: { value: number }) => <span style={{ display: 'block', textAlign: 'center' }}>{formatDate(value)}</span>}
           />
-          <Column dataField="mission" caption="임무" />
+          <Column dataField="mission" caption="임무" allowHeaderFiltering={false} />
           <Column
             dataField="source"
             caption="입력 경로"
-            width={110}
+            width={120}
             alignment="center"
+            allowHeaderFiltering
+            allowFiltering
             cellRender={({ value }: { value?: string }) => <SourceBadge source={value} />}
           />
           <Column
@@ -131,6 +172,9 @@ export default function History() {
           <Pager showPageSizeSelector showInfo />
         </DataGrid>
       </div>
+      {/* 시스템 창 하단 여유 공간 */}
+      <div style={{ height: 56 }} />
+      </>}
 
       <Popup
         visible={popupVisible}
@@ -169,7 +213,7 @@ export default function History() {
                       background: 'rgba(59,130,246,0.12)', color: '#60a5fa',
                       border: '1px solid rgba(59,130,246,0.3)', borderRadius: 6, fontWeight: 600,
                     }}
-                    title="이 미션 내용을 명령 입력창에 채워 다시 실행합니다"
+                    title="이 미션 내용을 채팅에 채워 다시 실행합니다"
                   >
                     🔁 다시 실행
                   </button>

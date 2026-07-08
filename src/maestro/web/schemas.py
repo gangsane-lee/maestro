@@ -7,9 +7,10 @@ from pydantic import BaseModel
 
 class MissionRequest(BaseModel):
     mission: str
+    display_mission: str | None = None  # 히스토리 표시·저장용 원본 입력(텔레그램 맥락 주입 분리)
     working_dir: str | None = None
-    model_override: str | None = None  # "claude-opus-4-7-20251001" 등
-    effort: str = "balanced"           # "balanced" | "thorough" | "max" | "xhigh" | "ultracode"
+    model_override: str | None = None  # 비우면 역할별 MODEL_MAP 사용 (역할별 모델)
+    effort: str = "ultracode"          # 기본 최대 — "balanced"|"thorough"|"max"|"xhigh"|"ultracode"
     allow_all: bool = False            # True → bypassPermissions, False → acceptEdits
     exec_mode: str = "auto_edit"       # "auto" | "auto_edit" | "plan" | "ask"
     context_mission_ids: list[int] | None = None  # 탭의 이전 미션 DB ID 목록

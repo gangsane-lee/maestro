@@ -10,11 +10,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 
 import structlog
 
+from ..core import config
 from ..core.storage import MissionStorage
 from ..core.telemetry import bind_context, new_trace_id
 from .ws import register_task
@@ -22,9 +22,9 @@ from .ws import register_task
 logger = structlog.get_logger()
 
 
-# Phase 4: 동시 미션 N=4 활성화 — 환경변수로 override 가능.
+# 동시 미션 상한 — 마스터 설정 MAX_CONCURRENT_MISSIONS. 8GB RAM 보호를 위해 기본 3
+# (실제 메모리 바인딩 제약은 MAX_CONCURRENT_AGENTS 서브프로세스 캡이며, 이와 정렬).
 # 한 사용자의 다중 탭 + claude CLI 동시 spawn 자원 보호.
-_MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT_MISSIONS", "4"))
 _semaphore: asyncio.Semaphore | None = None
 
 
@@ -32,7 +32,7 @@ def _get_semaphore() -> asyncio.Semaphore:
     """이벤트 루프 안에서 lazy init — import 시점에 루프가 없을 수 있음."""
     global _semaphore
     if _semaphore is None:
-        _semaphore = asyncio.Semaphore(_MAX_CONCURRENT)
+        _semaphore = asyncio.Semaphore(config.max_concurrent_missions())
     return _semaphore
 
 
@@ -44,10 +44,22 @@ _waiting: dict[str, str] = {}
 def get_queue_state() -> dict:
     """현재 실행/대기 미션 스냅샷 — GET /api/stats/queue가 노출."""
     return {
-        "max_concurrent": _MAX_CONCURRENT,
+        "max_concurrent": config.max_concurrent_missions(),
         "running": [{"mission_id": k, "preview": v} for k, v in _running.items()],
         "waiting": [{"mission_id": k, "preview": v} for k, v in _waiting.items()],
     }
+
+
+def search_load() -> int:
+    """인터랙티브 검색 부하 = 실행 중 미션 수 + 메모리북 분석 수(합산 동시성 제한용)."""
+    from ..core.load import mb_inflight
+    return len(_running) + mb_inflight()
+
+
+def search_cap() -> int:
+    """합산 동시 검색 상한 — 설정 단일화(config.py) 이후에도 남아 있던
+    구 상수(_MAX_CONCURRENT) 참조가 NameError로 /health·메모리북 분석을 죽이던 버그 수정."""
+    return config.max_concurrent_missions()
 
 
 async def insert_draft_if_possible(
@@ -66,7 +78,7 @@ async def insert_draft_if_possible(
             mission=mission,
             started_at=started_at,
             model=model,
-            effort=effort or "balanced",
+            effort=effort or "ultracode",
             trace_id=trace_id,
             source=source,
             working_dir=working_dir,
@@ -100,7 +112,7 @@ async def spawn_mission(
                 "mission_runner_waiting",
                 mission_id=mission_id,
                 trace_id=trace_id,
-                max_concurrent=_MAX_CONCURRENT,
+                max_concurrent=config.max_concurrent_missions(),
             )
         _waiting[mission_id] = preview
         try:
@@ -112,7 +124,7 @@ async def spawn_mission(
                         "mission_runner_start",
                         mission_id=mission_id,
                         trace_id=trace_id,
-                        max_concurrent=_MAX_CONCURRENT,
+                        max_concurrent=config.max_concurrent_missions(),
                     )
                     try:
                         await bg_coro_factory()

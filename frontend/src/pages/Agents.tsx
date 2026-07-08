@@ -5,14 +5,14 @@ import TextArea from 'devextreme-react/text-area'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { ActiveMissionsContext } from '../App'
 import { api, AgentInfo } from '../api/client'
+import LoadingOverlay from '../components/LoadingOverlay'
 import { STORAGE_KEYS, getJSON, setJSON } from '../lib/storage'
+import { useEsc } from '../lib/useEsc'
 
 const MODEL_SHORT: Record<string, string> = {
-  'claude-opus-4-7':          'opus',
-  'claude-opus-4-7-20251001': 'opus',
-  'claude-sonnet-4-6':        'sonnet',
-  'claude-sonnet-4-6-20251001': 'sonnet',
-  'claude-haiku-4-5-20251001':  'haiku',
+  'claude-opus-4-8':           'opus',
+  'claude-sonnet-4-6':         'sonnet',
+  'claude-haiku-4-5-20251001': 'haiku',
 }
 
 function loadDisabled(): string[] {
@@ -36,7 +36,8 @@ export default function Agents() {
   const [disabled,   setDisabled]   = useState<string[]>(() => loadDisabled())
   const [filter,     setFilter]     = useState<DomainFilter>('all')
   const [view,       setView]       = useState<'tree' | 'grid'>('tree')
-  const [openDomain, setOpenDomain] = useState<string | null>(null) // 계층도에서 펼친 카테고리
+  // 계층도에서 펼친 카테고리 — 기본은 모든 영역 펼침
+  const [openDomains, setOpenDomains] = useState<Set<string>>(() => new Set(DOMAIN_ORDER))
   const [selected,   setSelected]   = useState<AgentInfo | null>(null) // 클릭한 에이전트 상세
   const [runTarget,  setRunTarget]  = useState<AgentInfo | null>(null)
   const [task,       setTask]       = useState('')
@@ -45,8 +46,21 @@ export default function Agents() {
 
   const { runningAgents } = useContext(ActiveMissionsContext)
 
+  const [lockedSet, setLockedSet] = useState<Set<string>>(new Set())
+
+  // 상세/실행 팝업 ESC로 닫기
+  useEsc(!!selected, () => setSelected(null))
+  useEsc(!!runTarget, () => setRunTarget(null))
+
+  const [loading, setLoading] = useState(true)
   useEffect(() => {
-    api.listAgents().then(setAgents).catch(console.error)
+    api.listAgents().then(setAgents).catch(() => { /* 표시 단계에서 빈 목록 */ }).finally(() => setLoading(false))
+    // 백엔드가 비활성 상태의 source of truth — locked 목록 + 현재 비활성 동기화
+    api.getDisabledAgents().then((d) => {
+      setLockedSet(new Set(d.locked))
+      setDisabled(d.disabled)
+      setJSON(STORAGE_KEYS.disabledAgents, d.disabled)
+    }).catch(() => {})
   }, [])
 
   // 역할별 분류
@@ -64,11 +78,16 @@ export default function Agents() {
   }, [agents])
 
   const toggleDisabled = (name: string) => {
+    if (lockedSet.has(name)) return  // 필수 에이전트는 비활성화 불가
     setDisabled((prev) => {
       const next = prev.includes(name)
         ? prev.filter((n) => n !== name)
         : [...prev, name]
       setJSON(STORAGE_KEYS.disabledAgents, next)
+      // 백엔드 영속 + 라우팅 강제 (서버 정규화 결과로 재동기화)
+      api.setDisabledAgents(next)
+        .then((r) => { setDisabled(r.disabled); setJSON(STORAGE_KEYS.disabledAgents, r.disabled) })
+        .catch(() => {})
       return next
     })
   }
@@ -90,6 +109,8 @@ export default function Agents() {
   }
 
   const filtered = agents.filter((a) => filter === 'all' || a.domain === filter)
+
+  if (loading) return <LoadingOverlay label="에이전트를 불러오는 중…" />
 
   return (
     <div>
@@ -118,8 +139,8 @@ export default function Agents() {
         <AgentTree
           router={router}
           byDomain={byDomain}
-          openDomain={openDomain}
-          onToggleDomain={(d) => setOpenDomain((cur) => (cur === d ? null : d))}
+          openDomains={openDomains}
+          onToggleDomain={(d) => setOpenDomains((cur) => { const n = new Set(cur); if (n.has(d)) n.delete(d); else n.add(d); return n })}
           onSelect={setSelected}
           runningAgents={runningAgents}
           disabled={disabled}
@@ -290,7 +311,7 @@ export default function Agents() {
 interface TreeProps {
   router?: AgentInfo
   byDomain: Record<string, { orch?: AgentInfo; workers: AgentInfo[] }>
-  openDomain: string | null
+  openDomains: Set<string>
   onToggleDomain: (d: string) => void
   onSelect: (a: AgentInfo) => void
   runningAgents: Set<string>
@@ -315,7 +336,7 @@ function AgentChip({ a, onSelect, running, off }: {
   )
 }
 
-function AgentTree({ router, byDomain, openDomain, onToggleDomain, onSelect, runningAgents, disabled }: TreeProps) {
+function AgentTree({ router, byDomain, openDomains, onToggleDomain, onSelect, runningAgents, disabled }: TreeProps) {
   return (
     <div className="agent-tree">
       {/* 라우터 노드 */}
@@ -337,7 +358,7 @@ function AgentTree({ router, byDomain, openDomain, onToggleDomain, onSelect, run
         {DOMAIN_ORDER.map((d) => {
           const meta = DOMAIN_META[d]
           const slot = byDomain[d] ?? { workers: [] }
-          const isOpen = openDomain === d
+          const isOpen = openDomains.has(d)
           const total = (slot.orch ? 1 : 0) + slot.workers.length
           const activeCount = [slot.orch, ...slot.workers].filter((a) => a && runningAgents.has(a.name)).length
           return (

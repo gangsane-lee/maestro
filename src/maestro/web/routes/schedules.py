@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import time
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ...core.storage import MissionStorage
-from ..scheduler import _run_scheduled, compute_next_run
+from ..scheduler import _run_scheduled, _spawn, compute_next_run
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
@@ -123,5 +122,6 @@ async def run_now(schedule_id: int) -> dict:
     sched = await _require_storage().get_schedule(schedule_id)
     if not sched:
         raise HTTPException(status_code=404, detail="스케줄 없음")
-    asyncio.create_task(_run_scheduled(sched))
+    # _spawn: 태스크 참조 보관 + 예외 구조화 로깅 (raw create_task는 GC가 회수해 예외 소멸)
+    _spawn(_run_scheduled(sched), f"run_now:{sched['name']}")
     return {"started": schedule_id}

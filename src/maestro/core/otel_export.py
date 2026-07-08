@@ -12,12 +12,13 @@ OTEL_EXPORTER_OTLP_ENDPOINT 환경변수가 설정된 경우에만 동작한다
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Any
 
 import aiohttp
 import structlog
+
+from . import config
 
 logger = structlog.get_logger()
 
@@ -25,8 +26,7 @@ _SERVICE_NAME = "maestro"
 
 
 def _endpoint() -> str | None:
-    raw = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip().rstrip("/")
-    return raw or None
+    return config.otel_endpoint()
 
 
 def _hex_trace_id(trace_id: str | None) -> str | None:

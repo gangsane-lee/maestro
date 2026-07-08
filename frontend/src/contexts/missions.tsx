@@ -89,8 +89,8 @@ export function createNewTab(): TabSession {
     tabId: crypto.randomUUID(),
     label: `탭 ${++_tabSeq}`,
     prompt: '',
-    model: last.model ?? 'claude-opus-4-7',
-    effort: last.effort ?? 'max',
+    model: last.model ?? '',           // 자동(역할별 MODEL_MAP)
+    effort: last.effort ?? 'ultracode', // 기본 최대
     running: false,
     logs: [],
     agents: [],
@@ -128,6 +128,9 @@ interface MissionTabsContextValue {
     patch: Partial<TabSession> | ((t: TabSession) => Partial<TabSession>),
   ) => void
   addTab: () => void
+  // 히스토리 '다시 실행' 등 외부 prefill — 빈/유휴 탭을 재사용하고, 없으면 새 탭에 채운다.
+  // 실행 중인 탭은 절대 덮어쓰지 않는다(중복 추가 방지).
+  openPrefillTab: (prompt: string) => void
   closeTab: (tabId: string) => void
   disconnectRefs: MutableRefObject<Map<string, () => void>>
 }
@@ -138,6 +141,7 @@ export const MissionTabsContext = createContext<MissionTabsContextValue>({
   setActiveTabId: () => {},
   patchTab: () => {},
   addTab: () => {},
+  openPrefillTab: () => {},
   closeTab: () => {},
   disconnectRefs: { current: new Map() },
 })
@@ -155,6 +159,9 @@ export function MissionTabsProvider({ children }: { children: ReactNode }) {
     return ''
   })
   const disconnectRefs = useRef<Map<string, () => void>>(new Map())
+  // 최신 tabs 스냅샷 — openPrefillTab이 updater 밖에서 대상 탭을 판단하는 데 사용
+  const tabsRef = useRef<TabSession[]>(tabs)
+  tabsRef.current = tabs
 
   // init activeTabId once
   const setActiveTabIdSafe = useCallback((id: string) => {
@@ -187,6 +194,28 @@ export function MissionTabsProvider({ children }: { children: ReactNode }) {
       return [...prev, tab]
     })
   }, [])
+
+  const openPrefillTab = useCallback((prompt: string) => {
+    const prev = tabsRef.current
+    // 1) 비어있고 미실행인 탭 재사용
+    const idle = prev.find((t) => !t.running && !t.prompt.trim())
+    if (idle) {
+      patchTab(idle.tabId, { prompt })
+      setActiveTabId(idle.tabId)
+      return
+    }
+    // 2) 여유 있으면 새 탭 생성
+    if (prev.length < MAX_TABS) {
+      const tab = { ...createNewTab(), prompt }
+      setTabs((p) => [...p, tab])
+      setActiveTabId(tab.tabId)
+      return
+    }
+    // 3) 최대 탭 도달 — 실행 중이 아닌 탭(없으면 첫 탭)에 채움
+    const target = prev.find((t) => !t.running) ?? prev[0]
+    patchTab(target.tabId, { prompt })
+    setActiveTabId(target.tabId)
+  }, [patchTab])
 
   const closeTab = useCallback((tabId: string) => {
     disconnectRefs.current.get(tabId)?.()
@@ -221,6 +250,7 @@ export function MissionTabsProvider({ children }: { children: ReactNode }) {
       setActiveTabId: setActiveTabIdSafe,
       patchTab,
       addTab,
+      openPrefillTab,
       closeTab,
       disconnectRefs,
     }}>

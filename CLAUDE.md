@@ -22,6 +22,7 @@
 4. **모든 에이전트는 `AgentProtocol`을 구현**한다 (`core/protocols.py`). 새 LLM 어댑터는 protocol 충족만 하면 됨.
 5. **외부 의존성(LLM, 시장 데이터)은 어댑터 계층 뒤로 격리**: `core/claude.py`, `core/quotes.py`, `core/news.py`. 비즈니스 로직에서 직접 SDK 호출 금지. (구 `tools/` 패키지는 실행 경로 미연결 죽은 코드로 2026-06-12 제거 — `tools_backup.zip`)
 6. **에이전트 추가 시 commander 코드 수정 없어야 함**: `agents/registry.py`와 `commander/context_bus.py`의 데이터 룰만 수정.
+7. **설정 단일화 (2026-07-05)**: DB 경로·LLM API 링크·봇 토큰·증권 API 키 등 모든 연결 정보는 마스터 파일 `config/master.env` 하나 + `core/config.py` getter로만 접근. 코드에서 `os.getenv` 직접 호출 금지 (예외: `config.py` 자신, `ProgramFiles` 류 Windows 시스템 경로). LLM 공급자 전환도 마스터 파일의 `LLM_PROVIDER=claude_cli|internal`로만 — `internal`은 사내 OpenAI 호환 API를 `core/internal_llm.py` 어댑터로 호출.
 
 ---
 
@@ -84,7 +85,7 @@
 - **WebSocket 이벤트 13개**: `parsing`, `graph`, `graph_updated`, `phase_start`, `agent_start`, `agent_progress`, `agent_done`, `risk_retry`, `replanned`, `mission_done`, `report_saved`, `error`, `cancelled` — 페이로드 키 동일
 - **DB 기존 컬럼**: `missions`/`agent_results` 기존 컬럼 이름·타입·의미 동일 (새 컬럼은 추가 가능)
 - **워크스페이스/데이터 경로**: `%APPDATA%\maestro\{workspace,data}\` 그대로
-- **claude-agent-sdk 인증 방식**: MAX 계정 CLI subprocess. API 키 직접 사용 금지.
+- **claude-agent-sdk 인증 방식**: MAX 계정 CLI subprocess가 기본값. 상용(Anthropic) API 키 직접 사용 금지. 단, `config/master.env`의 `LLM_PROVIDER=internal`로 사내 LLM API 전환은 허용 (2026-07-05 사내 전환 준비 — 도구 실행 없는 텍스트 전용 경로).
 
 위 영역을 깨야만 풀 수 있는 작업이면 Lead에게 보고 후 별도 메이저 버전 분기 결정.
 

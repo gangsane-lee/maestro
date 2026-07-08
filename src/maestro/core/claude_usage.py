@@ -116,11 +116,9 @@ async def _fetch_uncached() -> dict[str, Any]:
 
     expires_at_ms = oauth.get("expiresAt")
     if isinstance(expires_at_ms, (int, float)) and expires_at_ms / 1000 < time.time():
-        # Claude Code가 다음 실행 시 자동 갱신함 — 여기서 refresh를 시도하지 않는다.
-        return {
-            "available": False,
-            "reason": "Claude 토큰 만료 — Claude Code를 한 번 실행하면 자동 갱신됩니다.",
-        }
+        # Claude Code가 다음 실행(=미션 1회)에 자동 갱신함 — 여기서 refresh를 시도하지 않는다.
+        # 마지막 성공값이 있으면 stale로 유지해 화면이 통째로 비지 않게 한다(429 처리와 동일).
+        return _stale_or_fail("Claude 토큰 만료 — 미션 실행 시 자동 갱신됩니다")
 
     headers = {
         "Authorization": f"Bearer {oauth['accessToken']}",

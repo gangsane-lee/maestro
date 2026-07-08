@@ -112,7 +112,8 @@ async def test_fast_path_preserves_permission(tmp: Path) -> None:
     ro = agent_calls[0]["run_options"]
     assert ro is not None and ro.permission_mode == "acceptEdits", \
         f"permission_mode 소실: {ro}"
-    assert ro.model_override == "claude-haiku-4-5-20251001", f"fast 모델 오류: {ro.model_override}"
+    # 전 에이전트 통일 모델 Opus 4.8 (classify() fast 경로 모델)
+    assert ro.model_override == "claude-opus-4-8", f"fast 모델 오류: {ro.model_override}"
     print("  fast path permission_mode 보존: OK")
 
 

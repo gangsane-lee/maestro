@@ -33,6 +33,12 @@
   --lh-relaxed: 1.75;
 
   --font-mono: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+
+  /* 손익·등락 색 (한국식 단일 소스) — 수익·상승=빨강 / 손실·하락=파랑.
+     기본값은 다크 기준이며 라이트 테마에서 아래 [data-theme="light"]가 덮어쓴다.
+     SVG/차트는 CSS 변수 미해석이라 trendColors(theme)가 동일 값을 hex로 제공한다. */
+  --pnl-up: #f87171;
+  --pnl-down: #60a5fa;
 }
 
 [data-theme="dark"] {
@@ -61,6 +67,10 @@
 
   --focus-ring: 0 0 0 2px var(--bg-base), 0 0 0 4px rgba(37, 99, 235, 0.55);
   --surface-hover: rgba(15, 23, 42, 0.04);
+
+  /* 라이트 테마 손익·등락 색 — 더 진한 빨강/파랑 (가독성) */
+  --pnl-up: #dc2626;
+  --pnl-down: #2563eb;
 }
 
 button, [role="button"], a {

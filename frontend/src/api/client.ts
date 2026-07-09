@@ -89,6 +89,13 @@ export interface AgentOverridesResponse {
   defaults: Record<string, { model: string; max_turns: number }>
 }
 
+// 뉴스룸 커스텀 키워드 카테고리 — key는 카테고리 식별자, query는 Google News 검색식
+export interface FeedKeyword {
+  key: string
+  label: string
+  query: string
+}
+
 // 뉴스 브리핑 (v6)
 export interface NewsItem {
   title: string
@@ -352,11 +359,17 @@ export const api = {
     request<{ ran: number; results: { id: number; keyword: string; count: number; error?: string }[] }>(
       '/news/watches/fetch-all', { method: 'POST' }),
 
-  // 카테고리 뉴스 피드 (뉴스룸 탭) — related/breaking/economy/society/world
+  // 카테고리 뉴스 피드 (뉴스룸 탭) — related/breaking/economy/society/world + 커스텀 키워드
   // related는 items[].tags + tags(해시태그 목록) 포함. refresh=true면 캐시 무시(수동 서칭)
-  getNewsFeed: (category: string, refresh = false) =>
+  // limit 40 = 클라이언트 2페이지(20건×2) 분량
+  getNewsFeed: (category: string, refresh = false, limit = 40) =>
     request<{ category: string; items: NewsItem[]; tags?: string[] }>(
-      `/news/feed?category=${encodeURIComponent(category)}${refresh ? '&refresh=1' : ''}`),
+      `/news/feed?category=${encodeURIComponent(category)}&limit=${limit}${refresh ? '&refresh=1' : ''}`),
+
+  // 뉴스룸 커스텀 키워드 카테고리 (ADMIN에서 편집 — 기본값 AI·반도체)
+  getFeedKeywords: () => request<{ items: FeedKeyword[] }>('/news/feed-keywords'),
+  setFeedKeywords: (items: FeedKeyword[]) =>
+    request<{ ok: boolean; count: number }>('/news/feed-keywords', { method: 'PUT', body: JSON.stringify({ items }) }),
 
   // 실행 중 에이전트 글로벌 스냅샷 (텔레그램·예약 미션 포함)
   getActiveAgents: () =>

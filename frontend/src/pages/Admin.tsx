@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type CSSProperties } from 'react'
-import { api, type AgentInfo, type AgentOverride, type User, type NewsBot } from '../api/client'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react'
+import { api, type AgentInfo, type AgentOverride, type FeedKeyword, type User, type NewsBot } from '../api/client'
 import {
   NAV_MASTER, loadNavConfig, orderedMaster, saveNavConfig, type NavItem,
 } from '../lib/navConfig'
@@ -23,7 +23,7 @@ function modelShort(m: string): string {
   if (m.includes('haiku')) return 'haiku'
   return m.replace('claude-', '')
 }
-type SubTab = 'nav' | 'agents' | 'data' | 'notifications' | 'bots' | 'users'
+type SubTab = 'nav' | 'agents' | 'data' | 'notifications' | 'bots' | 'newsroom' | 'users'
 
 export default function Admin() {
   const [sub, setSub] = useState<SubTab>('nav')
@@ -34,6 +34,7 @@ export default function Admin() {
     { k: 'data', label: '📈 증권 데이터' },
     { k: 'notifications', label: '🔔 알림 설정' },
     { k: 'bots', label: '📰 뉴스 봇' },
+    { k: 'newsroom', label: '🏷 뉴스룸 키워드' },
     { k: 'users', label: '👤 유저 관리' },
   ]
 
@@ -60,6 +61,7 @@ export default function Admin() {
         {sub === 'data' && <SnapshotSettings />}
         {sub === 'notifications' && <NotificationSettings />}
         {sub === 'bots' && <BotManager />}
+        {sub === 'newsroom' && <NewsroomKeywords />}
         {sub === 'users' && <UserManager />}
       </div>
     </div>
@@ -424,27 +426,66 @@ function SnapshotSettings() {
 }
 
 // ── 좌측 탭 순서·표시 관리 ────────────────────────────────────────────────────
+// 순서 변경: 뉴스 브리핑 워치와 동일한 드래그(⠿ 핸들) + FLIP 애니메이션.
+// 저장은 서버 API 대신 saveNavConfig(localStorage) — 좌측 네비에 즉시 반영.
+const NAV_FLIP_MS = 180
+const NAV_FLIP_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
+
 function NavManager() {
   const [items, setItems] = useState<NavItem[]>(() => orderedMaster())
   const [disabled, setDisabled] = useState<string[]>(() => loadNavConfig().disabled)
+  const [dragId, setDragId] = useState<string | null>(null)
+  const rowRefs = useRef(new Map<string, HTMLDivElement | null>())
+  const firstRects = useRef(new Map<string, DOMRect>())
+
   const persist = (nextItems: NavItem[], nextDisabled: string[]) => {
     setItems(nextItems); setDisabled(nextDisabled)
     saveNavConfig({ order: nextItems.map((n) => n.id), disabled: nextDisabled })
   }
-  const move = (idx: number, dir: -1 | 1) => {
-    const j = idx + dir
-    if (j < 0 || j >= items.length) return
-    const next = [...items]
-    ;[next[idx], next[j]] = [next[j], next[idx]]
-    persist(next, disabled)
-  }
   const toggle = (id: string) =>
     persist(items, disabled.includes(id) ? disabled.filter((x) => x !== id) : [...disabled, id])
   const reset = () => { setItems(NAV_MASTER.slice()); setDisabled([]); saveNavConfig({ order: [], disabled: [] }) }
-  const navBtn = (dis: boolean): CSSProperties => ({
-    background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 6,
-    color: 'var(--txt-muted)', width: 26, height: 26, cursor: dis ? 'default' : 'pointer', fontSize: 13, opacity: dis ? 0.35 : 1,
-  })
+
+  // FLIP: 재배치 직전 위치(First)를 기록하고, 렌더 후(Last) 차이만큼 역변환→0 애니메이션
+  const captureRects = () => {
+    firstRects.current.clear()
+    for (const [id, el] of rowRefs.current) {
+      if (el) firstRects.current.set(id, el.getBoundingClientRect())
+    }
+  }
+  useLayoutEffect(() => {
+    if (firstRects.current.size === 0) return
+    for (const [id, el] of rowRefs.current) {
+      const first = firstRects.current.get(id)
+      if (!el || !first) continue
+      const dy = first.top - el.getBoundingClientRect().top
+      if (dy) {
+        el.animate(
+          [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }],
+          { duration: NAV_FLIP_MS, easing: NAV_FLIP_EASE },
+        )
+      }
+    }
+    firstRects.current.clear()
+  }, [items])
+
+  const onDragOverRow = (e: DragEvent, overId: string) => {
+    e.preventDefault()
+    if (!dragId || dragId === overId) return
+    const from = items.findIndex((n) => n.id === dragId)
+    const to = items.findIndex((n) => n.id === overId)
+    if (from < 0 || to < 0) return
+    captureRects()
+    const next = [...items]
+    const [moved] = next.splice(from, 1)
+    next.splice(to, 0, moved)
+    setItems(next)  // 드래그 중엔 화면만 재배치 — 저장은 드롭 시점에 1회
+  }
+  const onDragEnd = () => {
+    setDragId(null)
+    persist(items, disabled)
+  }
+
   return (
     <div className="section-card" style={{ maxWidth: 560 }}>
       <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
@@ -452,20 +493,34 @@ function NavManager() {
         <button onClick={reset} style={{ ...miniBtn, marginLeft: 'auto' }}>기본값 복원</button>
       </div>
       <div style={{ fontSize: 12, color: 'var(--txt-muted)', marginBottom: 12 }}>
-        탭 순서를 바꾸고 표시 여부를 정합니다. 대시보드·ADMIN은 항상 표시됩니다. 변경은 즉시 좌측에 반영됩니다.
+        ⠿ 핸들을 잡고 끌어 순서를 바꾸고, 표시 여부를 정합니다. 대시보드·ADMIN은 항상 표시됩니다. 변경은 즉시 좌측에 반영됩니다.
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {items.map((n, i) => {
+        {items.map((n) => {
           const off = disabled.includes(n.id)
+          const dragging = dragId === n.id
           return (
-            <div key={n.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px',
-              background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 8 }}>
+            <div key={n.id} ref={(el) => rowRefs.current.set(n.id, el)}
+              onDragOver={(e) => onDragOverRow(e, n.id)}
+              style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px',
+                background: 'var(--bg-surface)', border: `1px solid ${dragging ? 'var(--accent)' : 'var(--border)'}`,
+                borderRadius: 8, opacity: dragging ? 0.55 : 1 }}>
+              <span draggable
+                onDragStart={(e) => {
+                  setDragId(n.id)
+                  const row = rowRefs.current.get(n.id)
+                  if (row) e.dataTransfer.setDragImage(row, 20, row.offsetHeight / 2)
+                  e.dataTransfer.effectAllowed = 'move'
+                }}
+                onDragEnd={onDragEnd}
+                title="끌어서 순서 변경"
+                style={{ cursor: 'grab', color: 'var(--txt-dim)', fontSize: 14, lineHeight: 1, userSelect: 'none', padding: '2px 2px' }}>
+                ⠿
+              </span>
               <i className={`dx-icon-${n.icon}`} style={{ fontSize: 15, color: 'var(--txt-muted)', width: 18 }} />
               <span style={{ flex: 1, fontSize: 13, color: off ? 'var(--txt-dim)' : 'var(--txt)', textDecoration: off ? 'line-through' : 'none' }}>
                 {n.text}{n.locked && <span style={{ fontSize: 10, color: 'var(--txt-dim)', marginLeft: 6 }}>고정</span>}
               </span>
-              <button style={navBtn(i === 0)} disabled={i === 0} onClick={() => move(i, -1)} title="위로">▲</button>
-              <button style={navBtn(i === items.length - 1)} disabled={i === items.length - 1} onClick={() => move(i, 1)} title="아래로">▼</button>
               <button onClick={() => !n.locked && toggle(n.id)} disabled={n.locked}
                 style={{ width: 70, fontSize: 11, fontWeight: 700, padding: '4px 0', borderRadius: 6, cursor: n.locked ? 'default' : 'pointer',
                   border: '1px solid var(--border)',
@@ -477,6 +532,96 @@ function NavManager() {
           )
         })}
       </div>
+    </div>
+  )
+}
+
+// ── 뉴스룸 커스텀 키워드 카테고리 관리 ──────────────────────────────────────────
+// 뉴스룸 탭의 카테고리 칩으로 노출된다 (기본값 AI·반도체). query는 Google News
+// 검색식(OR 연산 지원). key는 내장 카테고리(breaking/related/economy 등)와 겹치면
+// 저장 시 서버가 걸러낸다.
+function NewsroomKeywords() {
+  const [items, setItems] = useState<FeedKeyword[]>([])
+  const [loading, setLoading] = useState(true)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    api.getFeedKeywords()
+      .then((r) => setItems(r.items))
+      .catch((e) => setError(String(e)))
+      .finally(() => setLoading(false))
+  }, [])
+
+  const set = (i: number, k: keyof FeedKeyword, val: string) =>
+    setItems((p) => p.map((it, idx) => (idx === i ? { ...it, [k]: val } : it)))
+  const add = () => setItems((p) => [...p, { key: '', label: '', query: '' }])
+  const del = (i: number) => setItems((p) => p.filter((_, idx) => idx !== i))
+
+  const save = async () => {
+    setError(null); setSaved(false)
+    try {
+      await api.setFeedKeywords(items)
+      const fresh = await api.getFeedKeywords()  // 서버 정규화(중복·내장 충돌 제거) 반영
+      setItems(fresh.items)
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2500)
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  const inp: CSSProperties = {
+    padding: '6px 10px', fontSize: 12.5, background: 'var(--bg-surface)', color: 'var(--txt)',
+    border: '1px solid var(--border)', borderRadius: 7,
+  }
+
+  return (
+    <div className="section-card" style={{ maxWidth: 720 }}>
+      <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+        <h3 style={{ margin: 0 }}>뉴스룸 키워드 카테고리</h3>
+        <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+          {saved && <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--success)' }}>✓ 저장됨</span>}
+          <button onClick={add} style={miniBtn}>+ 키워드 추가</button>
+          <button onClick={save}
+            style={{ padding: '6px 16px', fontSize: 12, fontWeight: 700, cursor: 'pointer', borderRadius: 8, border: '1px solid transparent', background: 'linear-gradient(135deg, var(--accent), var(--accent-p))', color: '#fff' }}>
+            저장
+          </button>
+        </span>
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--txt-muted)', marginBottom: 12, lineHeight: 1.6 }}>
+        뉴스룸 상단 카테고리 칩으로 표시됩니다. 검색식은 Google News 문법(<code>OR</code> 연산)을 지원합니다.
+        예: <code>반도체 OR HBM OR 파운드리</code>
+      </div>
+      {error && <div style={{ fontSize: 12, color: 'var(--error)', marginBottom: 10 }}>{error}</div>}
+      {loading ? (
+        <div style={{ fontSize: 12, color: 'var(--txt-muted)' }}>불러오는 중…</div>
+      ) : items.length === 0 ? (
+        <div style={{ fontSize: 12, color: 'var(--txt-muted)' }}>키워드가 없습니다 — "+ 키워드 추가"로 만들고 저장하세요.</div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+          <div style={{ display: 'flex', gap: 8, fontSize: 10.5, fontWeight: 700, color: 'var(--txt-dim)', padding: '0 2px' }}>
+            <span style={{ width: 90 }}>키 (영문)</span>
+            <span style={{ width: 110 }}>표시 이름</span>
+            <span style={{ flex: 1 }}>Google News 검색식</span>
+            <span style={{ width: 28 }} />
+          </div>
+          {items.map((it, i) => (
+            <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input style={{ ...inp, width: 90 }} value={it.key} placeholder="ai"
+                onChange={(e) => set(i, 'key', e.target.value)} />
+              <input style={{ ...inp, width: 110 }} value={it.label} placeholder="AI"
+                onChange={(e) => set(i, 'label', e.target.value)} />
+              <input style={{ ...inp, flex: 1 }} value={it.query} placeholder="AI OR 인공지능"
+                onChange={(e) => set(i, 'query', e.target.value)} />
+              <button onClick={() => del(i)} aria-label="삭제" title="삭제"
+                style={{ width: 28, height: 28, borderRadius: 7, background: 'var(--bg-surface)', border: '1px solid var(--border)', color: 'var(--txt-dim)', cursor: 'pointer', fontSize: 12, flexShrink: 0 }}>
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

@@ -6,6 +6,7 @@ export const STORAGE_KEYS = {
   templates: 'mc_templates',
   lastMissionSettings: 'mc_last_settings',
   realEstate: 'real_estate_calc',
+  realEstateHistory: 'real_estate_calc_history',  // 부동산 계산기 저장 이력 (최근 30건)
   assetCardOrder: 'asset_card_order',
   wlFavs: 'maestro_wl_favs',        // 관심종목 즐겨찾기 섹터 (PortfolioTab과 공유)
 } as const

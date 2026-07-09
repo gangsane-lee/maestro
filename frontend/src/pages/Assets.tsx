@@ -765,16 +765,48 @@ function AssetDataView({ theme }: { theme: 'dark' | 'light' }) {
 }
 
 // ── 부동산 계산기 ──────────────────────────────────────────────────────────────
+type RERegion = 'seoul_reg' | 'metro' | 'other'
+type RERepay = 'amort' | 'linear'
+
 interface RECalc {
   cash: number; price: number; ltv: number; loanCap: number; rate: number; years: number
   downRate: number; midRate: number; acqRate: number; acqDiscount: number; brokerRate: number; legal: number
   interior: number; wedding: number; honeymoon: number; appliance: number; furniture: number; gift: number
+  region: RERegion; firstHome: boolean; size85: boolean; repay: RERepay
 }
 const RE_DEFAULT: RECalc = {
   cash: 449000000, price: 1000000000, ltv: 70, loanCap: 600000000, rate: 4.5, years: 30,
   downRate: 10, midRate: 10, acqRate: 3.3, acqDiscount: 2000000, brokerRate: 0.4, legal: 3500000,
   interior: 0, wedding: 15000000, honeymoon: 15000000, appliance: 15000000, furniture: 15000000, gift: -10000000,
+  region: 'metro', firstHome: false, size85: false, repay: 'amort',
 }
+
+// 지역·규제 프리셋 (2026-07 기준 참고값 — 6·27 수도권 한도 6억, 규제지역 LTV 40%).
+// 규정이 바뀌면 이 표만 수정. 프리셋은 LTV·한도 필드를 채울 뿐이라 수동 수정 가능.
+const RE_REGION_META: Record<RERegion, { label: string; ltv: number; firstLtv: number; cap: number; note: string }> = {
+  seoul_reg: {
+    label: '서울 (규제·토허제)', ltv: 40, firstLtv: 70, cap: 600000000,
+    note: '규제지역 LTV 40% (생애최초 70%) · 주담대 한도 6억 · 토허구역은 2년 실거주 의무, 전세 낀 매수(갭투자) 불가',
+  },
+  metro: {
+    label: '수도권 (비규제)', ltv: 70, firstLtv: 80, cap: 600000000,
+    note: '비규제 LTV 70% (생애최초 80%) · 수도권 주담대 한도 6억 (2025-06-28 시행)',
+  },
+  other: {
+    label: '지방', ltv: 70, firstLtv: 80, cap: 0,
+    note: '비규제 LTV 70% (생애최초 80%) · 별도 총액 한도 없음 (한도 0 = 무제한)',
+  },
+}
+
+// 주택 유상취득 취득세율 자동 계산 — 6억 이하 1% / 6~9억 구간 선형(가격×⅔억−3)% / 9억 초과 3%
+// + 지방교육세(취득세율×0.1) + 전용 85㎡ 초과 시 농어촌특별세 0.2%p
+function autoAcqRate(price: number, over85: boolean): number {
+  const eok = price / 100000000
+  const base = eok <= 6 ? 1 : eok >= 9 ? 3 : eok * (2 / 3) - 3
+  return Math.round((base + base * 0.1 + (over85 ? 0.2 : 0)) * 100) / 100
+}
+
+interface REHistoryItem { id: number; savedAt: number; label: string; data: RECalc }
 
 function pmt(principal: number, annualRatePct: number, years: number): number {
   const r = annualRatePct / 100 / 12
@@ -785,14 +817,39 @@ function pmt(principal: number, annualRatePct: number, years: number): number {
 }
 
 function RealEstateCalc() {
-  const [v, setV] = useState<RECalc>(() => getJSON<RECalc>(STORAGE_KEYS.realEstate, RE_DEFAULT))
+  // 저장본에 새 필드(region 등)가 없을 수 있어 기본값 위에 병합 (하위 호환)
+  const [v, setV] = useState<RECalc>(() => ({ ...RE_DEFAULT, ...getJSON<Partial<RECalc>>(STORAGE_KEYS.realEstate, {}) }))
+  const [history, setHistory] = useState<REHistoryItem[]>(() => getJSON<REHistoryItem[]>(STORAGE_KEYS.realEstateHistory, []))
   useEffect(() => { setJSON(STORAGE_KEYS.realEstate, v) }, [v])
   const set = (k: keyof RECalc) => (e: ChangeEvent<HTMLInputElement>) => {
     const n = Number(e.target.value.replace(/,/g, ''))
     setV((s) => ({ ...s, [k]: Number.isFinite(n) ? n : 0 }))
   }
 
-  const loan = Math.min(v.price * v.ltv / 100, v.loanCap)          // 대출 최대 금액
+  // 프리셋 적용 — 지역·생애최초 선택이 LTV/한도/취득세율/감면을 채운다 (이후 수동 수정 가능)
+  const applyPreset = (region: RERegion, firstHome: boolean, size85 = v.size85) => {
+    const m = RE_REGION_META[region]
+    setV((s) => ({
+      ...s, region, firstHome, size85,
+      ltv: firstHome ? m.firstLtv : m.ltv,
+      loanCap: m.cap,
+      acqRate: autoAcqRate(s.price, size85),
+      acqDiscount: firstHome ? 2000000 : 0,
+    }))
+  }
+
+  // 이력 저장/불러오기/삭제 (최근 30건, localStorage)
+  const persistHistory = (next: REHistoryItem[]) => { setHistory(next); setJSON(STORAGE_KEYS.realEstateHistory, next) }
+  const saveSnapshot = () => {
+    const eok = (v.price / 100000000).toFixed(1).replace(/\.0$/, '')
+    const label = `${RE_REGION_META[v.region].label.split(' ')[0]} ${eok}억${v.firstHome ? ' · 생애최초' : ''} · ${v.ltv}%`
+    persistHistory([{ id: Date.now(), savedAt: Date.now(), label, data: { ...v } }, ...history].slice(0, 30))
+  }
+  const loadSnapshot = (h: REHistoryItem) => setV({ ...RE_DEFAULT, ...h.data })
+  const deleteSnapshot = (id: number) => persistHistory(history.filter((x) => x.id !== id))
+
+  const cap = v.loanCap > 0 ? v.loanCap : Infinity                  // 한도 0 = 무제한
+  const loan = Math.min(v.price * v.ltv / 100, cap)                 // 대출 최대 금액
   const ownCash = v.price - loan                                    // 주택 매매 가용 현금(자기자금)
   const down = v.price * v.downRate / 100                           // 계약금
   const mid = v.price * v.midRate / 100                             // 중도금
@@ -802,8 +859,16 @@ function RealEstateCalc() {
   const extra = acqTax + broker + v.legal                          // 부대 비용
   const life = v.interior + v.wedding + v.honeymoon + v.appliance + v.furniture + v.gift  // 결혼·생활
   const needCash = ownCash + extra + life                          // 필요 현금 합계
-  const monthly = pmt(loan, v.rate, v.years)                       // 월 원리금
   const balanceJisu = v.cash - needCash                            // 수지(보유현금 - 필요현금)
+
+  // 상환 방식별 월 상환액 — 원리금균등(고정) vs 원금균등(체감)
+  const months = v.years * 12
+  const mr = v.rate / 100 / 12
+  const monthlyAmort = pmt(loan, v.rate, v.years)
+  const linearFirst = months > 0 ? loan / months + loan * mr : 0
+  const linearLast = months > 0 ? (loan / months) * (1 + mr) : 0
+  const interestAmort = monthlyAmort * months - loan
+  const interestLinear = loan * mr * (months + 1) / 2
 
   const labelW = 130
   const numIn: CSSProperties = { width: 150, padding: '6px 9px', fontSize: 13, textAlign: 'right', background: 'var(--bg-surface)', color: 'var(--txt)', border: '1px solid var(--border)', borderRadius: 7, fontVariantNumeric: 'tabular-nums' }
@@ -828,30 +893,82 @@ function RealEstateCalc() {
     </div>
   )
 
+  const chip = (active: boolean): CSSProperties => ({
+    padding: '5px 13px', fontSize: 12, fontWeight: 700, cursor: 'pointer', borderRadius: 999,
+    border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+    background: active ? 'color-mix(in srgb, var(--accent) 16%, transparent)' : 'var(--bg-surface)',
+    color: active ? 'var(--accent-p)' : 'var(--txt-muted)',
+  })
+
   return (
     <section style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 760 }}>
+      <Section title="지역 · 규제 조건 (선택하면 LTV·한도·취득세가 자동 반영)">
+        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', padding: '4px 0 8px' }}>
+          {(Object.keys(RE_REGION_META) as RERegion[]).map((r) => (
+            <button key={r} style={chip(v.region === r)} onClick={() => applyPreset(r, v.firstHome)}>
+              {RE_REGION_META[r].label}
+            </button>
+          ))}
+          <span style={{ width: 1, background: 'var(--border)', margin: '0 3px' }} />
+          <button style={chip(v.firstHome)} onClick={() => applyPreset(v.region, !v.firstHome)}>
+            생애최초 {v.firstHome ? 'ON' : 'OFF'}
+          </button>
+          <button style={chip(v.size85)} onClick={() => applyPreset(v.region, v.firstHome, !v.size85)}>
+            전용 85㎡ 초과 {v.size85 ? 'ON' : 'OFF'}
+          </button>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--txt-dim)', lineHeight: 1.6 }}>
+          {RE_REGION_META[v.region].note}
+          {v.firstHome && ' · 생애최초 취득세 감면(최대 200만원) 적용'}
+        </div>
+      </Section>
+
       <Section title="자산 · 매수 시나리오">
         {row('보유 현금', <input style={numIn} value={v.cash} inputMode="numeric" onChange={set('cash')} />)}
         {row('매수 희망가', <input style={numIn} value={v.price} inputMode="numeric" onChange={set('price')} />)}
-        {row('LTV (%)', <input style={{ ...numIn, width: 80 }} value={v.ltv} inputMode="decimal" onChange={set('ltv')} />, '주택담보대출 비율')}
-        {row('대출 상한 (원)', <input style={numIn} value={v.loanCap} inputMode="numeric" onChange={set('loanCap')} />, '예: 생애최초 6억')}
+        {row('LTV (%)', <input style={{ ...numIn, width: 80 }} value={v.ltv} inputMode="decimal" onChange={set('ltv')} />, '프리셋이 채움 · 수동 수정 가능')}
+        {row('대출 상한 (원)', <input style={numIn} value={v.loanCap} inputMode="numeric" onChange={set('loanCap')} />, '0 = 무제한')}
         {out('대출 최대 금액', loan, { color: '#60a5fa', note: 'min(매수가×LTV, 상한)' })}
         {out('주택 매매 가용 현금', ownCash, { note: '매수가 − 대출 (자기자금)' })}
         {out('수지 (보유현금 − 필요현금)', balanceJisu, { strong: true, color: pnlColor(balanceJisu), note: balanceJisu >= 0 ? '여유' : '부족' })}
       </Section>
 
-      <Section title="월 상환액 원리금">
-        {row('주담대 이자율 (%)', <input style={{ ...numIn, width: 80 }} value={v.rate} inputMode="decimal" onChange={set('rate')} />)}
-        {row('만기 (년)', <input style={{ ...numIn, width: 80 }} value={v.years} inputMode="numeric" onChange={set('years')} />)}
+      <Section title="월 상환액">
+        {row('주담대 이자율 (%)', <input style={{ ...numIn, width: 80 }} value={v.rate} inputMode="decimal" onChange={set('rate')} />, '연 이자율')}
+        {row('만기 (년)', <input style={{ ...numIn, width: 80 }} value={v.years} inputMode="numeric" onChange={set('years')} />, `총 ${months}회 납부`)}
+        <div style={{ display: 'flex', gap: 7, padding: '6px 0 4px' }}>
+          <button style={chip(v.repay === 'amort')} onClick={() => setV((s) => ({ ...s, repay: 'amort' }))}>원리금균등 (매달 동일)</button>
+          <button style={chip(v.repay === 'linear')} onClick={() => setV((s) => ({ ...s, repay: 'linear' }))}>원금균등 (점점 감소)</button>
+        </div>
         {out('대출 실행 자금', loan, {})}
-        {out('월 원리금 (원리금균등)', monthly, { strong: true, color: 'var(--accent-p)' })}
+        {v.repay === 'amort' ? (
+          <>
+            {out('월 상환액 (고정)', monthlyAmort, { strong: true, color: 'var(--accent-p)' })}
+            {out('총 이자', interestAmort, { note: `${v.years}년 완납 기준` })}
+          </>
+        ) : (
+          <>
+            {out('첫 달 상환액', linearFirst, { strong: true, color: 'var(--accent-p)' })}
+            {out('마지막 달 상환액', linearLast, {})}
+            {out('총 이자', interestLinear, { note: `${v.years}년 완납 기준 · 원리금균등 대비 ${fmtKRW(interestAmort - interestLinear)} 절약` })}
+          </>
+        )}
       </Section>
 
-      <Section title="지출 시점별 금액">
+      <Section title="지출 시점별 금액 (부대비용)">
         {row('계약금율 (%)', <input style={{ ...numIn, width: 80 }} value={v.downRate} inputMode="decimal" onChange={set('downRate')} />)}
         {row('중도금율 (%)', <input style={{ ...numIn, width: 80 }} value={v.midRate} inputMode="decimal" onChange={set('midRate')} />, '협의 · 생략 가능')}
-        {row('취득세율 (%)', <input style={{ ...numIn, width: 80 }} value={v.acqRate} inputMode="decimal" onChange={set('acqRate')} />)}
-        {row('취득세 감면 (원)', <input style={numIn} value={v.acqDiscount} inputMode="numeric" onChange={set('acqDiscount')} />, '생애최초 등')}
+        {row('취득세율 (%)', (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <input style={{ ...numIn, width: 80 }} value={v.acqRate} inputMode="decimal" onChange={set('acqRate')} />
+            <button onClick={() => setV((s) => ({ ...s, acqRate: autoAcqRate(s.price, s.size85) }))}
+              title="매수가·전용면적 기준 자동 계산 (지방교육세·농특세 포함)"
+              style={{ padding: '4px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer', borderRadius: 6, background: 'var(--bg-surface)', color: 'var(--txt-muted)', border: '1px solid var(--border)' }}>
+              자동
+            </button>
+          </span>
+        ), `자동값 ${autoAcqRate(v.price, v.size85)}% (교육세 포함)`)}
+        {row('취득세 감면 (원)', <input style={numIn} value={v.acqDiscount} inputMode="numeric" onChange={set('acqDiscount')} />, '생애최초 최대 200만')}
         {row('중개수수료율 (%)', <input style={{ ...numIn, width: 80 }} value={v.brokerRate} inputMode="decimal" onChange={set('brokerRate')} />, '+ 부가세 10%')}
         {row('법무사/기타 (원)', <input style={numIn} value={v.legal} inputMode="numeric" onChange={set('legal')} />, '채권할인·등기')}
         {out('① 계약금', down, {})}
@@ -875,7 +992,41 @@ function RealEstateCalc() {
         {out('필요 현금 합계', needCash, { strong: true, color: '#f59e0b' })}
       </Section>
 
-      <div style={{ fontSize: 11, color: 'var(--txt-dim)' }}>입력값은 자동 저장됩니다. 취득세·중개수수료 요율은 구간·상품에 따라 다르니 참고용으로 활용하세요.</div>
+      <Section title="저장 · 이력">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 0 10px' }}>
+          <button onClick={saveSnapshot}
+            style={{ padding: '7px 18px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', borderRadius: 8, border: '1px solid transparent', background: 'linear-gradient(135deg, var(--accent), var(--accent-p))', color: '#fff' }}>
+            💾 현재 계산 저장
+          </button>
+          <span style={{ fontSize: 11, color: 'var(--txt-dim)' }}>최근 30건 보관 · 항목 클릭 시 불러오기</span>
+        </div>
+        {history.length === 0 ? (
+          <div style={{ fontSize: 12, color: 'var(--txt-muted)', padding: '4px 0' }}>저장된 계산이 없습니다.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            {history.map((h) => (
+              <div key={h.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button onClick={() => loadSnapshot(h)} title="클릭해 불러오기"
+                  style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 10, padding: '7px 12px', borderRadius: 8, minWidth: 0,
+                    background: 'var(--bg-surface)', border: '1px solid var(--border)', cursor: 'pointer', textAlign: 'left' }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 700, color: 'var(--txt)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h.label}</span>
+                  <span style={{ fontSize: 11, color: 'var(--txt-dim)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                    {new Date(h.savedAt).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </button>
+                <button onClick={() => deleteSnapshot(h.id)} aria-label="삭제" title="삭제"
+                  style={{ width: 28, height: 28, borderRadius: 7, background: 'var(--bg-surface)', border: '1px solid var(--border)', color: 'var(--txt-dim)', cursor: 'pointer', fontSize: 12, flexShrink: 0 }}>
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Section>
+
+      <div style={{ fontSize: 11, color: 'var(--txt-dim)' }}>
+        입력값은 자동 저장됩니다. LTV·한도·취득세는 2026-07 기준 참고값이며 규정·상품·소득(DSR)에 따라 달라질 수 있습니다.
+      </div>
     </section>
   )
 }

@@ -89,7 +89,26 @@ export default function Usage() {
 
   return (
     <div>
-      <div className="page-title">비용 현황</div>
+      {/* 타이틀 줄 우측: 마지막 업데이트 + 새로고침 (구 하단 위치에서 이동) */}
+      <div className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <span>비용 현황</span>
+        <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, fontWeight: 400, color: 'var(--txt-dim)' }}>
+          {lastUpdated ? `마지막 업데이트 ${formatTime(lastUpdated)} · 1분마다 자동 갱신` : '1분마다 자동 갱신'}
+          <button
+            onClick={() => fetchUsage(true)}
+            disabled={loading}
+            style={{
+              padding: '5px 14px', fontSize: 12, fontWeight: 700,
+              cursor: loading ? 'not-allowed' : 'pointer',
+              background: 'var(--bg-card)', color: 'var(--txt-muted)',
+              border: '1px solid var(--border)', borderRadius: 8,
+              opacity: loading ? 0.5 : 1,
+            }}
+          >
+            {loading ? '갱신 중…' : '↻ 새로고침'}
+          </button>
+        </span>
+      </div>
 
       {/* Claude 계정 사용량 한도 (claude.ai 설정과 동일 수치) */}
       <div className="section-card">
@@ -216,29 +235,6 @@ export default function Usage() {
         </table>
       </div>
 
-      {/* 업데이트 정보 + 새로고침 */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, fontSize: 12, color: 'var(--txt-dim)' }}>
-        <span>
-          {lastUpdated ? `마지막 업데이트: ${formatTime(lastUpdated)}` : ''}
-          &nbsp;·&nbsp;1분마다 자동 갱신
-        </span>
-        <button
-          onClick={() => fetchUsage(true)}
-          disabled={loading}
-          style={{
-            padding: '5px 14px',
-            fontSize: 12,
-            cursor: loading ? 'not-allowed' : 'pointer',
-            background: 'var(--card-bg)',
-            color: 'var(--txt-muted)',
-            border: '1px solid var(--border)',
-            borderRadius: 6,
-            opacity: loading ? 0.5 : 1,
-          }}
-        >
-          {loading ? '갱신 중…' : '새로고침'}
-        </button>
-      </div>
     </div>
   )
 }

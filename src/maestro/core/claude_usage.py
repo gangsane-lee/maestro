@@ -35,10 +35,33 @@ _last_good: dict[str, Any] | None = None
 _cooldown_until: float = 0.0
 
 
+def _expire_windows(payload: dict[str, Any]) -> dict[str, Any]:
+    """resets_at이 지난 윈도우를 0%로 강등 — stale 값 잔존 방지.
+
+    실패(429·토큰 만료·네트워크)가 이어지는 동안 실제 5시간 세션이 리셋되면
+    새 세션은 ~0%인데 마지막 성공값(예: 63%)이 무기한 표시되는 버그의 가드.
+    리셋 직후의 실제 사용률은 0에 수렴하므로 0% 표기가 stale 값보다 정확하다.
+    """
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    out = dict(payload)
+    for key in ("session", "weekly", "weekly_sonnet", "weekly_opus"):
+        w = out.get(key)
+        if not (isinstance(w, dict) and w.get("resets_at")):
+            continue
+        try:
+            reset = datetime.fromisoformat(str(w["resets_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if reset <= now:
+            out[key] = {"pct": 0.0, "resets_at": None, "expired": True}
+    return out
+
+
 def _stale_or_fail(reason: str) -> dict[str, Any]:
-    """마지막 성공값이 있으면 stale 표시로 유지, 없으면 실패 응답."""
+    """마지막 성공값이 있으면 stale 표시로 유지(만료 윈도우는 0% 강등), 없으면 실패 응답."""
     if _last_good:
-        return {**_last_good, "stale": True, "stale_reason": reason}
+        return {**_expire_windows(_last_good), "stale": True, "stale_reason": reason}
     return {"available": False, "reason": reason}
 
 

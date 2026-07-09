@@ -268,9 +268,13 @@ export default function StockHeatmap() {
               )}
               {sec.stocks.map((t) => {
                 const s = t.item
-                const showText = t.w > 46 && t.h > 26
+                // 더 작은 타일까지 정보 표시 — 단계별: 티커/명 → +등락% → +현재가 → +시총
+                const showText = t.w > 34 && t.h > 20
+                const showPct = t.w > 44 && t.h > 32
                 const showName = t.w > 86 && t.h > 52
-                const fs = Math.max(9, Math.min(20, Math.sqrt(t.w * t.h) / 7))
+                const showPrice = t.w > 96 && t.h > 74
+                const showCap = t.w > 120 && t.h > 96
+                const fs = Math.max(8.5, Math.min(20, Math.sqrt(t.w * t.h) / 7))
                 return (
                   <button key={s.symbol} onClick={() => setSelected(s)}
                     title={`${s.name} (${s.symbol}) · ${fmtPrice(s.price, s.market)} · ${fmtPct(s.change_pct)} · 시총 ${s.cap_label}`}
@@ -292,9 +296,21 @@ export default function StockHeatmap() {
                             {s.name}
                           </span>
                         )}
-                        <span style={{ fontSize: Math.max(8.5, fs * 0.68), fontWeight: 700, color: 'rgba(255,255,255,0.95)', textShadow: '0 1px 2px rgba(0,0,0,0.35)', fontVariantNumeric: 'tabular-nums' }}>
-                          {fmtPct(s.change_pct)}
-                        </span>
+                        {showPct && (
+                          <span style={{ fontSize: Math.max(8.5, fs * 0.68), fontWeight: 700, color: 'rgba(255,255,255,0.95)', textShadow: '0 1px 2px rgba(0,0,0,0.35)', fontVariantNumeric: 'tabular-nums' }}>
+                            {fmtPct(s.change_pct)}
+                          </span>
+                        )}
+                        {showPrice && (
+                          <span style={{ fontSize: Math.max(8, fs * 0.5), color: 'rgba(255,255,255,0.85)', textShadow: '0 1px 2px rgba(0,0,0,0.3)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                            {fmtPrice(s.price, s.market)}
+                          </span>
+                        )}
+                        {showCap && (
+                          <span style={{ fontSize: Math.max(7.5, fs * 0.44), color: 'rgba(255,255,255,0.7)', textShadow: '0 1px 2px rgba(0,0,0,0.3)', whiteSpace: 'nowrap' }}>
+                            시총 {s.cap_label}
+                          </span>
+                        )}
                       </>
                     )}
                   </button>

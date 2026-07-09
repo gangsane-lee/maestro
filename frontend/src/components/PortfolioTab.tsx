@@ -894,8 +894,6 @@ export default function PortfolioTab({ onLock }: { onLock?: () => void } = {}) {
             <VixGauge groups={indexGroups} theme={theme} />
             <CryptoSentimentCard data={cryptoSent} theme={theme} />
           </div>
-          {/* 자산 규모 흐름 — 시장 심리 아래 */}
-          <AssetTrendChart theme={theme} />
         </>
       )}
 
@@ -2329,90 +2327,6 @@ function CryptoSentimentCard({ data, theme }: { data: CryptoSentiment | null; th
           </div>
           <div style={{ fontSize: 10, color: 'var(--txt-dim)', marginTop: 6 }}>주식 심리와 별개 · 위험선호 참고</div>
         </>
-      )}
-    </section>
-  )
-}
-
-// ── 자산 규모 흐름 (대시보드 — 시장 심리 아래 컴팩트 라인 차트) ─────────────────
-function AssetTrendChart({ theme }: { theme: 'dark' | 'light' }) {
-  const [months, setMonths] = useState(3)
-  const [rows, setRows] = useState<AssetSnapshot[]>([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    const e = new Date()
-    const s = new Date(); s.setMonth(s.getMonth() - months)
-    setLoading(true)
-    api.getSnapshots(localDate(s), localDate(e))
-      .then((d) => setRows(d.items))
-      .catch(() => setRows([]))
-      .finally(() => setLoading(false))
-  }, [months])
-
-  const axisColor = theme === 'dark' ? '#94a3b8' : '#64748b'
-  const gridColor = theme === 'dark' ? 'rgba(148,163,184,0.14)' : 'rgba(100,116,139,0.16)'
-
-  // 기간 내 변화(첫↔마지막)
-  const first = rows[0]?.total_asset
-  const last = rows[rows.length - 1]?.total_asset
-  const delta = first != null && last != null ? last - first : null
-  const deltaPct = delta != null && first ? (delta / first) * 100 : null
-  const dColor = delta == null ? 'var(--txt-muted)' : delta > 0 ? 'var(--pnl-up)' : delta < 0 ? 'var(--pnl-down)' : 'var(--txt-muted)'
-
-  return (
-    <section className="section-card" style={{ marginBottom: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-        <h3 style={{ margin: 0 }}>💰 자산 규모 흐름<InfoTip label="자산 규모 흐름" text={INDICATOR_TOOLTIPS['asset_trend']} /></h3>
-        {last != null && (
-          <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--txt)', fontVariantNumeric: 'tabular-nums' }}>
-            {fmtKRW(last)}
-          </span>
-        )}
-        {delta != null && deltaPct != null && (
-          <span style={{ fontSize: 12, fontWeight: 700, color: dColor, fontVariantNumeric: 'tabular-nums' }}>
-            {delta >= 0 ? '▲' : '▼'} {fmtKRW(Math.abs(delta))} ({delta >= 0 ? '+' : '−'}{Math.abs(deltaPct).toFixed(2)}%)
-            <span style={{ color: 'var(--txt-muted)', fontWeight: 400, marginLeft: 4 }}>· {months}개월</span>
-          </span>
-        )}
-        <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
-          {([['1M', 1], ['3M', 3], ['6M', 6], ['1Y', 12]] as const).map(([label, m]) => (
-            <button key={label} onClick={() => setMonths(m)}
-              style={{
-                padding: '4px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer', borderRadius: 7,
-                border: `1px solid ${months === m ? 'transparent' : 'var(--border)'}`,
-                background: months === m ? 'linear-gradient(135deg, var(--accent), var(--accent-p))' : 'var(--bg-card)',
-                color: months === m ? '#fff' : 'var(--txt-muted)',
-              }}>
-              {label}
-            </button>
-          ))}
-        </span>
-      </div>
-      {rows.length === 0 ? (
-        <div style={{ padding: '28px 0', textAlign: 'center', color: 'var(--txt-muted)', fontSize: 12.5 }}>
-          {loading ? '불러오는 중…' : '자산 스냅샷이 매일 00:00에 쌓이면 추이가 표시됩니다. (자산 → 데이터 탭에서 "📸 지금 스냅샷"으로 즉시 기록 가능)'}
-        </div>
-      ) : (
-        <Chart dataSource={rows} key={theme} redrawOnResize height={200}>
-          <CommonSeriesSettings argumentField="date" />
-          <LineSeries valueField="total_asset" name="기말자산" type="spline" color="#3b82f6" width={2.5} />
-          <ArgumentAxis>
-            <ChartLabel><ChartFont color={axisColor} size={10} /></ChartLabel>
-            <Grid visible color={gridColor} />
-          </ArgumentAxis>
-          <ValueAxis>
-            <ChartLabel customizeText={(e: { value: string | number | Date }) => `${Math.round(Number(e.value) / 10000).toLocaleString('ko-KR')}만`}>
-              <ChartFont color={axisColor} size={10} />
-            </ChartLabel>
-            <Grid visible color={gridColor} />
-          </ValueAxis>
-          <ChartLegend visible={false} />
-          <ChartTooltip enabled
-            customizeTooltip={(arg: { argument: string; value: number }) => ({
-              text: `${arg.argument}\n기말자산 ${fmtKRW(arg.value)}`,
-            })} />
-        </Chart>
       )}
     </section>
   )

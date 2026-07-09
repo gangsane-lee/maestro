@@ -147,6 +147,11 @@ async def _lifespan(app: FastAPI):
     notifications_route.init(storage)
     users_route.init(storage)
 
+    # 계정 사용량 1회 예열 — 프로그램을 열자마자 세션 한도가 신선한 값으로 표시되도록
+    # (실패해도 무해 — fetch_account_usage가 자체적으로 실패 응답을 캐시)
+    from ..core.claude_usage import fetch_account_usage
+    asyncio.create_task(fetch_account_usage())
+
     # 예약 미션 스케줄러 — 30초 폴링 백그라운드 태스크
     from .scheduler import scheduler_loop
     scheduler_task = asyncio.create_task(scheduler_loop(storage))

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type NewsItem } from '../api/client'
+import { api, type FeedKeyword, type NewsItem } from '../api/client'
 import LoadingOverlay from '../components/LoadingOverlay'
+import { isMobileNow } from '../lib/useIsMobile'
 
 // 구글 뉴스 카테고리 피드 — '주요'는 내 보유종목·등록 키워드 기반 개인화.
+// 커스텀 키워드 카테고리(기본 AI·반도체)는 ADMIN → 뉴스룸 키워드에서 편집.
 const CATS = [
   { k: 'breaking', label: '속보' },
   { k: 'related', label: '주요' },
@@ -12,11 +14,19 @@ const CATS = [
   { k: 'world', label: '세계' },
 ] as const
 
-// 뉴스 링크는 Chrome 브라우저로 — 백엔드가 chrome.exe 실행(없으면 기본 브라우저 폴백).
-function openInChrome(e: React.MouseEvent, url: string) {
+// 기사 링크 열기 — 데스크톱(Edge 앱)은 백엔드가 PC의 Chrome을 실행하지만,
+// 모바일(Tailscale 원격)에서 그 방식은 '서버 PC'의 브라우저를 여는 것이라
+// 폰에서는 아무 일도 안 일어난다 → 모바일은 새 탭으로 직접 연다.
+function openArticle(e: React.MouseEvent, url: string) {
   e.preventDefault()
+  if (isMobileNow()) {
+    window.open(url, '_blank', 'noopener')
+    return
+  }
   api.openExternal(url).catch(() => window.open(url, '_blank', 'noopener'))
 }
+
+const PER_PAGE = 20  // 항목당 2페이지 × 20건 (피드 limit 40)
 
 const REFRESH_MS = 30 * 60 * 1000  // 30분
 
@@ -41,8 +51,15 @@ export default function NewsFeed() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
+  const [page, setPage] = useState(1)
+  const [customCats, setCustomCats] = useState<FeedKeyword[]>([])
   const catRef = useRef(cat)
   catRef.current = cat
+
+  // 커스텀 키워드 카테고리 (ADMIN 편집) — 1회 로드
+  useEffect(() => {
+    api.getFeedKeywords().then((r) => setCustomCats(r.items)).catch(() => {})
+  }, [])
 
   const load = useCallback((c: string, force = false) => {
     setLoading(true)
@@ -57,8 +74,10 @@ export default function NewsFeed() {
       .finally(() => setLoading(false))
   }, [])
 
-  // 카테고리 전환 시 로드(캐시 허용) + 태그 필터 초기화
-  useEffect(() => { setActiveTag(null); load(cat) }, [cat, load])
+  // 카테고리 전환 시 로드(캐시 허용) + 태그 필터·페이지 초기화
+  useEffect(() => { setActiveTag(null); setPage(1); load(cat) }, [cat, load])
+  // 태그 필터 변경 시에도 1페이지부터
+  useEffect(() => { setPage(1) }, [activeTag])
 
   // 정각/30분에 맞춰 백그라운드 자동 수집(현 시점 강제 재수집, 숨김 중엔 생략)
   useEffect(() => {
@@ -82,6 +101,24 @@ export default function NewsFeed() {
     ? items.filter((it) => (it.tags ?? []).includes(activeTag))
     : items
 
+  // 페이지네이션 — 항목당 최대 2페이지(20건×2)
+  const totalPages = Math.max(1, Math.min(2, Math.ceil(shown.length / PER_PAGE)))
+  const safePage = Math.min(page, totalPages)
+  const pageItems = shown.slice((safePage - 1) * PER_PAGE, safePage * PER_PAGE)
+  const pager = totalPages > 1 && (
+    <div style={{ display: 'flex', justifyContent: 'center', gap: 6, marginTop: 12 }}>
+      {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+        <button key={p} onClick={() => setPage(p)}
+          style={{ minWidth: 34, padding: '6px 0', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', borderRadius: 8,
+            border: `1px solid ${safePage === p ? 'transparent' : 'var(--border)'}`,
+            background: safePage === p ? 'linear-gradient(135deg, var(--accent), var(--accent-p))' : 'var(--bg-card)',
+            color: safePage === p ? '#fff' : 'var(--txt-muted)' }}>
+          {p}
+        </button>
+      ))}
+    </div>
+  )
+
   const refreshing = loading && items.length > 0  // 갱신 중(기존 뉴스 있음) → 블락 처리
   const listContent = shown.length === 0 ? (
     <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--txt-muted)', fontSize: 13 }}>
@@ -89,8 +126,8 @@ export default function NewsFeed() {
     </div>
   ) : (
     <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' }}>
-      {shown.map((it, i) => (
-        <a key={`${it.link}__${i}`} href={it.link} onClick={(e) => openInChrome(e, it.link)}
+      {pageItems.map((it, i) => (
+        <a key={`${it.link}__${i}`} href={it.link} onClick={(e) => openArticle(e, it.link)}
           style={{ display: 'block', padding: '12px 16px', borderTop: i === 0 ? 'none' : '1px solid var(--border)', textDecoration: 'none', cursor: 'pointer', background: it.urgent ? 'rgba(239,68,68,0.05)' : undefined }}>
           <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--txt)', lineHeight: 1.45 }}>
             {it.urgent && <span style={{ fontSize: 10, fontWeight: 800, color: '#fff', background: '#ef4444', borderRadius: 5, padding: '1px 6px', marginRight: 6 }}>🚨 긴급</span>}
@@ -134,9 +171,17 @@ export default function NewsFeed() {
         Google 뉴스 카테고리별 주요 기사입니다. <b>주요</b>는 보유 종목과 뉴스 브리핑에 등록한 키워드를 기준으로 모으며, 우측 해시태그로 종목·키워드별 필터링할 수 있습니다.
       </div>
 
-      {/* 카테고리 탭 */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
-        {CATS.map((c) => (
+      {/* 카테고리 탭 — sticky: 스크롤을 내려도 상단에 고정 */}
+      <div style={{
+        position: 'sticky', top: 0, zIndex: 30,
+        display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16,
+        padding: '10px 12px', borderRadius: 12,
+        background: 'color-mix(in srgb, var(--bg-base) 88%, transparent)',
+        backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)',
+        border: '1px solid var(--border)',
+      }}>
+        {[...CATS.map((c) => ({ k: c.k as string, label: c.label as string })),
+          ...customCats.map((c) => ({ k: c.key, label: c.label }))].map((c) => (
           <button key={c.k} onClick={() => setCat(c.k)}
             style={{ padding: '6px 16px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', borderRadius: 999,
               border: `1px solid ${cat === c.k ? 'transparent' : 'var(--border)'}`,
@@ -156,7 +201,7 @@ export default function NewsFeed() {
       {/* 관련 탭 + 해시태그 있으면 우측 필터 컬럼, 아니면 단일 리스트 */}
       {isRelated && tags.length > 0 ? (
         <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-          <div style={{ flex: '1 1 420px', minWidth: 300 }}>{list}</div>
+          <div style={{ flex: '1 1 420px', minWidth: 300 }}>{list}{pager}</div>
           <div style={{ flex: '0 0 180px', minWidth: 160, background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 12, padding: '12px 14px' }}>
             <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--txt-muted)', marginBottom: 10, textTransform: 'uppercase', letterSpacing: 0.6 }}>종목·키워드</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -183,7 +228,7 @@ export default function NewsFeed() {
             </div>
           </div>
         </div>
-      ) : list}
+      ) : <>{list}{pager}</>}
     </div>
   )
 }

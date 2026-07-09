@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 
@@ -290,6 +291,59 @@ _TOPIC_MAP = {"breaking": "headline", "headline": "headline",
               "economy": "business", "society": "nation", "world": "world"}
 _feed_cache: dict[str, tuple[float, dict]] = {}
 
+# 뉴스룸 커스텀 키워드 카테고리 — ADMIN에서 편집(app_settings 영속), 미설정 시 기본값.
+# key가 카테고리 식별자가 되므로 내장 카테고리와 겹치면 안 된다.
+_BUILTIN_CATEGORIES = frozenset({"related", "breaking", "headline", "realestate", *_TOPIC_MAP})
+_DEFAULT_FEED_KEYWORDS: list[dict] = [
+    {"key": "ai", "label": "AI", "query": "AI OR 인공지능 OR 생성형 AI OR 오픈AI"},
+    {"key": "semi", "label": "반도체", "query": "반도체 OR HBM OR 파운드리 OR SK하이닉스 OR 삼성전자 반도체"},
+]
+
+
+async def _feed_keywords(storage: MissionStorage) -> list[dict]:
+    raw = await storage.get_setting("newsroom_keywords")
+    if not raw:
+        return _DEFAULT_FEED_KEYWORDS
+    try:
+        items = json.loads(raw)
+    except json.JSONDecodeError:
+        return _DEFAULT_FEED_KEYWORDS
+    return [it for it in items
+            if isinstance(it, dict) and it.get("key") and it.get("query")]
+
+
+class FeedKeywordItem(BaseModel):
+    key: str
+    label: str
+    query: str
+
+
+class FeedKeywordsRequest(BaseModel):
+    items: list[FeedKeywordItem]
+
+
+@router.get("/feed-keywords")
+async def get_feed_keywords() -> dict:
+    """뉴스룸 커스텀 키워드 카테고리 목록 (기본값 AI·반도체)."""
+    return {"items": await _feed_keywords(_require_storage())}
+
+
+@router.put("/feed-keywords")
+async def set_feed_keywords(req: FeedKeywordsRequest) -> dict:
+    """뉴스룸 커스텀 키워드 저장 — key 정규화·중복/내장 카테고리 충돌 제거 후 영속."""
+    items: list[dict] = []
+    seen: set[str] = set()
+    for it in req.items:
+        key = it.key.strip().lower()
+        query = it.query.strip()
+        if not key or not query or key in seen or key in _BUILTIN_CATEGORIES:
+            continue
+        seen.add(key)
+        items.append({"key": key, "label": it.label.strip() or key, "query": query})
+    await _require_storage().set_setting("newsroom_keywords", json.dumps(items, ensure_ascii=False))
+    _feed_cache.clear()  # 키워드 변경 즉시 반영 (10분 캐시 무효화)
+    return {"ok": True, "count": len(items)}
+
 
 async def _my_companies(storage: MissionStorage) -> list[str]:
     """보유종목 + 관심종목 회사명 (국장=한글명). 속보 연관도 매칭·관련 검색용."""
@@ -368,6 +422,10 @@ async def news_feed(category: str = Query("headline"), limit: int = Query(20),
         return cached[1]
 
     tags: list[str] = []
+    custom_kw = None
+    if category not in ("related", "breaking", "headline", "realestate") and category not in _TOPIC_MAP:
+        custom_kw = next((k for k in await _feed_keywords(storage) if k["key"] == category), None)
+
     if category == "related":
         queries = (await _related_queries(storage))[:8]
         merged: dict[str, dict] = {}
@@ -419,6 +477,9 @@ async def news_feed(category: str = Query("headline"), limit: int = Query(20),
     elif category == "realestate":
         # 부동산 — Google News 토픽이 없어 검색 피드로 취합(부동산·아파트·분양·청약)
         items = await fetch_google_news("부동산 OR 아파트 OR 분양 OR 청약", limit)
+    elif custom_kw:
+        # ADMIN에서 관리하는 커스텀 키워드 카테고리 (기본값 AI·반도체) — realestate와 동일 패턴
+        items = await fetch_google_news(custom_kw["query"], limit)
     else:
         items = await fetch_google_topic(_TOPIC_MAP.get(category, "headline"), limit)
 
